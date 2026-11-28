@@ -1077,6 +1077,13 @@ Check(new WindowManageResult(WindowManageCode.INVALID_ARGUMENT).SafeToRetry &&
     !new WindowActionResult(WindowActionCode.COMPLETED,EffectUnknown:true).SafeToRetry &&
     !new WindowActionResult(WindowActionCode.TIMEOUT_UNKNOWN_EFFECT,EffectUnknown:true).SafeToRetry,
     "windows.typed_safe_retry_never_replays_ambiguous_dispatch");
+var qaBackgroundWindow = new WindowGeometry(0,0,300,100,false,false,false);
+Check(WindowManager.ForegroundTransition(qaBackgroundWindow,null) is null &&
+    WindowManager.ForegroundTransition(null,qaBackgroundWindow) is null &&
+    WindowManager.ForegroundTransition(null,null) is null &&
+    WindowManager.ForegroundTransition(qaBackgroundWindow,qaBackgroundWindow) == false &&
+    WindowManager.ForegroundTransition(qaBackgroundWindow,qaBackgroundWindow with {Foreground=true}) == true,
+    "windows.foreground_changed_requires_two_observed_window_states");
 Check(WindowInspector.ValidArguments(testWindowId, 0, 1) &&
     WindowInspector.ValidArguments(testWindowId, 16, 100) &&
     WindowInspector.ValidArguments(testWindowId, 16, 10, includeDetails: true) &&
