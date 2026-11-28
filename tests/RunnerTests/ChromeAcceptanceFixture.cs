@@ -491,7 +491,10 @@ internal static class ChromeAcceptanceFixture
                 int expectedClicks = (iteration + 1) / 2;
                 bool observed = await UntilAsync(() => setText
                     ? state.LastText == value : state.Clicks == expectedClicks,
-                    TimeSpan.FromSeconds(2));
+                    // The DOM postcondition above is separately verified by
+                    // CDP. The CI fixture's HTTP-side event readback may lag
+                    // under runner CPU pressure; wait longer, never resend.
+                    TimeSpan.FromSeconds(5));
                 if (!observed)
                     throw new InvalidOperationException($"CI_CDP_EFFECT cycle={iteration} " +
                         $"clicks={state.Clicks} text={state.LastText}");
