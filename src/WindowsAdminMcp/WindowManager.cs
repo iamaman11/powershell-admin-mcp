@@ -81,6 +81,11 @@ internal static class WindowManager
         return new(r.Left,r.Top,r.Right-r.Left,r.Bottom-r.Top,IsIconic(hwnd),IsZoomed(hwnd),GetForegroundWindow()==hwnd);
     }
 
+    // A closed window has no post-action geometry. Comparing false to null
+    // must not manufacture evidence of a foreground transition.
+    internal static bool? ForegroundTransition(WindowGeometry? before,WindowGeometry? after) =>
+        before is not null && after is not null ? before.Foreground!=after.Foreground : null;
+
     // Window mutation has the same fail-closed audit gate as UIA actions.
     private static bool Audit(string auditId,string phase,string id,WindowManageAction action,WindowManageResult? result)
     {
@@ -115,7 +120,7 @@ internal static class WindowManager
         var clock=Stopwatch.StartNew();
         WindowManageResult Done(WindowManageCode code,WindowGeometry? before=null,WindowGeometry? after=null,
             int? error=null,WindowEffectState effect=WindowEffectState.NO_EFFECT) =>
-            new(code,id,action,before,after,before?.Foreground!=after?.Foreground,effect,error,clock.ElapsedMilliseconds);
+            new(code,id,action,before,after,ForegroundTransition(before,after),effect,error,clock.ElapsedMilliseconds);
         if(!WindowCatalog.TryParseId(id,out _) || !Valid(action,x,y,width,height))return Done(WindowManageCode.INVALID_ARGUMENT);
         var resolved=WindowCatalog.ResolveId(id,session,out var hwnd);
         if(resolved!=WindowResolveCode.OK)return Done(resolved switch
