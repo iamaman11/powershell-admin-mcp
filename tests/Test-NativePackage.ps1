@@ -370,7 +370,8 @@ try{
                     Start-Sleep -Milliseconds 100
                 }while($clock.Elapsed.TotalSeconds -lt 10)
                 if($s.status -ne 'OK'){throw 'SERVICE_NOT_READY'}
-                Check ($s.versions.informational_version.EndsWith('+'+$candidateCommit)) 'h1.candidate_binary_running'
+                $buildTree=(& git rev-parse 'HEAD^{tree}').Trim()
+                Check ($LASTEXITCODE -eq 0 -and $s.versions.informational_version.EndsWith('+'+$buildTree)) 'h1.candidate_binary_running'
                 Call-Tool $p 2 'powershell_exec' @{command="[Console]::Error.Write(('e'*16000)); Write-Output 'candidate-preserved'";operation_key='h1-candidate-durable';timeout_seconds=10}
             }
             Check ($candidateSaved.status -eq 'COMPLETED' -and $candidateSaved.audit_persisted -and

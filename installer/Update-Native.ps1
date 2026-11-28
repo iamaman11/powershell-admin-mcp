@@ -484,6 +484,13 @@ function Stop-LocalStdioClients {
     return [pscustomobject]@{clients=$closed;launchers=$launchers}
 }
 function Read-Manifest {Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw|ConvertFrom-Json}
+function Test-UpdateBuildIdentity($manifest,[string]$version){
+    # New releases identify the reproducible compilation by the source-tree
+    # SHA, while the signed package manifest identifies the exact main commit.
+    # Historical releases used the commit SHA in the assembly metadata.
+    $tree=if($manifest.PSObject.Properties.Name -ccontains 'source_tree'){$manifest.source_tree}else{$manifest.commit}
+    return ($tree -cmatch '^[a-f0-9]{40}$' -and $version.EndsWith('+'+$tree,[StringComparison]::Ordinal))
+}
 function Invoke-GhJson([string]$endpoint){
     $PSNativeCommandUseErrorActionPreference=$false
     $raw=& gh api --hostname github.com $endpoint
@@ -504,7 +511,7 @@ try{
         $d=Read-InstalledDoctor
         if($d.package.commit -cne $installed.commit -or
            -not $d.localOperationalReady -or -not $d.userWorkerReady -or
-           -not $d.service.versions.informational_version.EndsWith('+'+$installed.commit)){
+           -not(Test-UpdateBuildIdentity $installed $d.service.versions.informational_version)){
             throw 'UPDATE_ACCEPT_NOT_READY'
         }
         $stage='accept'
@@ -543,7 +550,7 @@ try{
     }
     $d=Read-InstalledDoctor
     Assert-ValidStore $d
-    if($d.package.commit -cne $installed.commit -or -not $d.service.versions.informational_version.EndsWith('+'+$installed.commit)){throw 'UPDATE_INSTALLED_IDENTITY_MISMATCH'}
+    if($d.package.commit -cne $installed.commit -or -not(Test-UpdateBuildIdentity $installed $d.service.versions.informational_version)){throw 'UPDATE_INSTALLED_IDENTITY_MISMATCH'}
     $before=& $startup -Action Status|ConvertFrom-Json
     if(-not $before.definition_valid -or -not $before.service_binding_valid){throw 'UPDATE_STARTUP_UNCONFIRMED'}
     $pending=Test-Path -LiteralPath (Join-Path $root '.rollback\journal.json')
@@ -683,11 +690,11 @@ try{
     do{
         $after=Read-InstalledDoctor
         if($null -ne $after.service -and $after.service.status -eq 'OK' -and
-            $after.service.versions.informational_version.EndsWith('+'+$current.commit)){break}
+            (Test-UpdateBuildIdentity $current $after.service.versions.informational_version)){break}
         Start-Sleep -Milliseconds 500
     }while($clock.Elapsed.TotalSeconds -lt 20)
     if($null -eq $after.service -or $after.service.status -ne 'OK' -or
-        -not $after.service.versions.informational_version.EndsWith('+'+$current.commit)){throw 'UPDATE_SERVICE_READBACK_FAILED'}
+        -not(Test-UpdateBuildIdentity $current $after.service.versions.informational_version)){throw 'UPDATE_SERVICE_READBACK_FAILED'}
     $startupState=& $startup -Action Status|ConvertFrom-Json
     if($Action -eq 'update' -and -not $startupState.startup_ready){throw 'UPDATE_STARTUP_DURABILITY_READBACK_FAILED'}
     $ready=$false

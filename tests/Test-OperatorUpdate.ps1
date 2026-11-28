@@ -4,6 +4,10 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../installer/Update-OperatorTask.ps1')
 function Check($ok,$name){if(-not $ok){throw "FAIL $name"};Write-Host "PASS $name"}
 function Reject([scriptblock]$body,[string]$prefix){try{& $body;return $false}catch{return $_.Exception.Message.StartsWith($prefix,[StringComparison]::Ordinal)}}
+$identity=[pscustomobject]@{commit=('a'*40);source_tree=('b'*40)}
+Check (Test-UpdateBuildIdentity $identity ('0.8.1-dev+'+('b'*40))) 'operator.tree_identity_for_reused_binary'
+Check (-not(Test-UpdateBuildIdentity $identity ('0.8.1-dev+'+('a'*40)))) 'operator.manifest_commit_cannot_replace_tree_identity'
+Check (Test-UpdateBuildIdentity ([pscustomobject]@{commit=('a'*40)}) ('0.8.1-dev+'+('a'*40))) 'operator.legacy_commit_embedded_in_binary'
 $entrypoint=Join-Path $PSScriptRoot '../WindowsAdminMCP.ps1'
 Check (Reject {& $entrypoint -Action update} 'UPDATE_EXPECTED_COMMIT_REQUIRED') 'operator.entrypoint_rejects_unpinned_update'
 $doctorVerified=[pscustomobject]@{schemaVersion=2;package=[pscustomobject]@{status='VERIFIED'}}

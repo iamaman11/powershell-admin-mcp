@@ -48,6 +48,12 @@ function Read-Manifest($dir){
     Assert-Protected $p
     $m=Get-Content -LiteralPath $p -Raw|ConvertFrom-Json -AsHashtable
     if($m.schema -ne 1 -or $m.vendor_version -cne $VendorLockVersion -or $m.commit -cnotmatch '^[a-f0-9]{40}$' -or $m.files -isnot [Collections.IDictionary]){throw 'MANIFEST_INVALID'}
+    if($m.Contains('source_tree')){
+        if($m.source_tree -cnotmatch '^[a-f0-9]{40}$' -or
+           [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $dir 'native/WindowsAdminMCP.exe')).ProductVersion -cne ($m.mcp_version+'+'+$m.source_tree)){
+            throw 'MANIFEST_BUILD_TREE_MISMATCH'
+        }
+    }
     # Existing rollback backups predate the lock; all new lock-bearing packages must include it.
     $hasPin=$m.files -is [Collections.IDictionary] -and $m.files.Contains('native/installer/VendorLock.Generated.ps1')
     if(($hasPin -and -not $m.Contains('vendor_zip_sha256')) -or
