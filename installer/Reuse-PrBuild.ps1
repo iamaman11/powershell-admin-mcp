@@ -105,7 +105,10 @@ function Save-GithubArtifact([long]$artifactId,[string]$path,[long]$bytes,[strin
     }
 }
 function Extract-Entry($archive,[string]$name,[string]$path){
-    $entries=@($archive.Entries|Where-Object FullName -CEQ $name)
+    # upload-artifact preserves relative directory prefixes for mixed
+    # runner.temp and checkout inputs. Select by the *unique* leaf name,
+    # and extract only to our own explicit private destination path.
+    $entries=@($archive.Entries|Where-Object Name -CEQ $name)
     if($entries.Count -ne 1){throw 'REUSE_ZIP_ENTRY_MISSING_OR_DUPLICATE'}
     [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0],$path)
 }

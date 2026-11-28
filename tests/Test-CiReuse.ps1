@@ -59,3 +59,28 @@ try{
         -not(Test-Path -LiteralPath (Join-Path $out 'installer/Update-Native.ps1'))) 'reuse.only_verified_publish_bytes_extracted'
     Check (Reject {Expand-VerifiedPrNative $zip (Join-Path $fixture 'wrong') ('e'*40)} 'REUSE_PACKAGE_TREE_NOT_BOUND') 'reuse.refuses_wrong_manifest_tree'
 }finally{if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture -Recurse -Force}}
+$artifactFixture=Join-Path ([IO.Path]::GetTempPath()) ('reuse-wrapper-'+[guid]::NewGuid().ToString('N'))
+try{
+    $source=Join-Path $artifactFixture 'files'
+    [void][IO.Directory]::CreateDirectory((Join-Path $source 'runner-temp'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $source 'checkout/installer'))
+    [IO.File]::WriteAllText((Join-Path $source 'runner-temp/WindowsAdminMCP-update.json'),'verified-receipt')
+    [IO.File]::WriteAllText((Join-Path $source 'checkout/installer/WindowsAdminMCP-win-x64.zip'),'fixture-package')
+    $wrapper=Join-Path $artifactFixture 'outer.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source,$wrapper)
+    $zip=[IO.Compression.ZipFile]::OpenRead($wrapper)
+    try{
+        $output=Join-Path $artifactFixture 'receipt.json'
+        Extract-Entry $zip 'WindowsAdminMCP-update.json' $output
+        Check ((Get-Content -LiteralPath $output -Raw) -ceq 'verified-receipt') 'reuse.wrapper_accepts_unique_nested_receipt'
+        Extract-Entry $zip 'WindowsAdminMCP-win-x64.zip' (Join-Path $artifactFixture 'inner.zip')
+        Check $true 'reuse.wrapper_accepts_unique_nested_package'
+        [IO.File]::WriteAllText((Join-Path $source 'checkout/installer/WindowsAdminMCP-update.json'),'duplicate')
+    }finally{$zip.Dispose()}
+    $duplicate=Join-Path $artifactFixture 'duplicate.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source,$duplicate)
+    $zip=[IO.Compression.ZipFile]::OpenRead($duplicate)
+    try{
+        Check (Reject {Extract-Entry $zip 'WindowsAdminMCP-update.json' (Join-Path $artifactFixture 'ambiguous.json')} 'REUSE_ZIP_ENTRY_MISSING_OR_DUPLICATE') 'reuse.wrapper_denies_ambiguous_leaf'
+    }finally{$zip.Dispose()}
+}finally{if(Test-Path -LiteralPath $artifactFixture){Remove-Item -LiteralPath $artifactFixture -Recurse -Force}}
