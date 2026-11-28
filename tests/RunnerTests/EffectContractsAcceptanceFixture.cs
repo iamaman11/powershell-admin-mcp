@@ -96,16 +96,18 @@ internal static class EffectContractsAcceptanceFixture
         check(cdpArgument.Status == ChromeProtocolCode.INVALID_ARGUMENT &&
             cdpArgument.EffectState == WindowEffectState.NO_EFFECT &&
             cdpWire.GetProperty("argument_error").GetProperty("field").GetString() == "window_id" &&
-            uiaArgument.Status == WindowActionCode.INVALID_ARGUMENT &&
+            cdpWire.GetProperty("argument_error").GetProperty("next_step").GetString() == "FIX_ARGUMENTS",
+            "contracts.cdp_invalid_argument_field_and_next_step");
+        check(uiaArgument.Status == WindowActionCode.INVALID_ARGUMENT &&
             uiaArgument.EffectState == WindowEffectState.NO_EFFECT &&
             uiaWire.GetProperty("argument_error").GetProperty("field").GetString() == "window_id" &&
-            fileArgument.Status == FileWriteCode.INVALID_ARGUMENT &&
+            uiaWire.GetProperty("argument_error").GetProperty("next_step").GetString() == "LIST_WINDOWS",
+            "contracts.uia_invalid_argument_field_and_next_step");
+        check(fileArgument.Status == FileWriteCode.INVALID_ARGUMENT &&
             fileArgument.EffectState == WindowEffectState.NO_EFFECT &&
             fileWire.GetProperty("argument_error").GetProperty("field").GetString() == "operation_id" &&
-            cdpWire.GetProperty("argument_error").GetProperty("next_step").GetString() == "FIX_ARGUMENTS" &&
-            uiaWire.GetProperty("argument_error").GetProperty("next_step").GetString() == "FIX_ARGUMENTS" &&
             fileWire.GetProperty("argument_error").GetProperty("next_step").GetString() == "FIX_ARGUMENTS",
-            "contracts.invalid_arguments_are_typed_actionable_and_not_dispatched");
+            "contracts.file_invalid_argument_field_and_next_step");
 
         check(missingValue.Status == WindowActionCode.INVALID_ARGUMENT &&
             missingValue.ArgumentError?.Field == "value" &&
