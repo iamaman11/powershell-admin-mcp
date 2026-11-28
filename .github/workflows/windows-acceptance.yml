@@ -19,8 +19,8 @@ jobs:
   windows:
     # PR: runner contract + live service + offline package smoke.
     # Exact main: full offline install/recovery/rollback once, after merge.
-    # This keeps the expensive physical upgrade matrix off every PR without
-    # skipping it or compiling the exact-main application a second time.
+    # Preserve the full exact-main installation test, while reusing tested PR
+    # binaries if (and only if) their verified source tree equals main's tree.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-2025
     timeout-minutes: 18
@@ -38,6 +38,7 @@ jobs:
           # package installation and rollback are always exercised below.
           # Uncertain PR provenance must not skip the runner tests.
           $full=$true
+          $acceptedRun=$null;$acceptedHead=$null;$acceptedPr=$null
           try {
             $prs=@(gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/pulls" | ConvertFrom-Json)
             if($LASTEXITCODE -ne 0){throw 'PR_PROVENANCE_UNAVAILABLE'}
@@ -58,10 +59,20 @@ jobs:
                 (@($_.pull_requests).Count -eq 0 -or
                     @($_.pull_requests|Where-Object number -eq $pr.number).Count -gt 0)
               })
-              if($accepted.Count -gt 0){$full=$false;break}
+              if($accepted.Count -gt 0){
+                $full=$false
+                $acceptedRun=($accepted|Sort-Object id -Descending|Select-Object -First 1).id
+                $acceptedHead=$head;$acceptedPr=$pr.number
+                break
+              }
             }
           }catch{Write-Warning 'PR acceptance could not be proved; running full main tests'}
           "full=$($full.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if(-not $full){
+            "pr=$acceptedPr" >> $env:GITHUB_OUTPUT
+            "head=$acceptedHead" >> $env:GITHUB_OUTPUT
+            "run=$acceptedRun" >> $env:GITHUB_OUTPUT
+          }
           Write-Host "MAIN_PUSH_FULL_RUNNER=$full"
       - name: Parse PowerShell sources before expensive tests
         shell: pwsh
@@ -77,6 +88,7 @@ jobs:
           }
           Write-Host 'POWERSHELL_PARSE=PASS'
           ./tests/Test-OperatorUpdate.ps1
+          ./tests/Test-CiReuse.ps1
           ./tests/Test-BackupRetention.ps1
           ./installer/Sync-VendorLock.ps1
       - uses: actions/setup-dotnet@v6
@@ -139,11 +151,36 @@ jobs:
             ${{ runner.temp }}/wmcp-legacy-fed40dc07d9a6f6651430e54b0c48529b80f0327.zip
             ${{ runner.temp }}/wmcp-legacy-fed40dc07d9a6f6651430e54b0c48529b80f0327.sha256
           key: wmcp-legacy-v1-${{ runner.os }}-win-x64-fed40dc07d9a6f6651430e54b0c48529b80f0327
-      - name: Publish exact-commit native application once
+      - name: Reuse verified PR compilation for the identical source tree
+        id: reuse
+        if: github.event_name == 'push' && steps.provenance.outputs.full == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          # Any missing/ambiguous source identity fails the run; never use
+          # unverified files as a cache hit. An unavailable PR artifact is
+          # handled by rebuilding main from source and running full package QA.
+          $candidate="${{ runner.temp }}/WindowsAdminMcpCandidate"
+          try {
+            ./installer/Reuse-PrBuild.ps1 -MainCommit $env:GITHUB_SHA -PrNumber ${{ steps.provenance.outputs.pr }} -PrHead '${{ steps.provenance.outputs.head }}' -RunId ${{ steps.provenance.outputs.run }} -Destination $candidate
+            'reused=true' >> $env:GITHUB_OUTPUT
+          } catch {
+            Write-Warning "PR build reuse refused: $($_.Exception.Message). Rebuilding from verified main sources."
+            if(Test-Path -LiteralPath $candidate){Remove-Item -LiteralPath $candidate -Recurse -Force}
+            'reused=false' >> $env:GITHUB_OUTPUT
+          }
+      - name: Publish native application with source-tree build identity
+        if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet publish src/WindowsAdminMcp/WindowsAdminMcp.csproj -c Release -r win-x64 --self-contained true --no-restore -o "${{ runner.temp }}/WindowsAdminMcpCandidate"
+          $tree=(& git rev-parse 'HEAD^{tree}').Trim()
+          if($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[a-f0-9]{40}$'){throw 'BUILD_TREE_UNAVAILABLE'}
+          # Package manifest is bound to the final main commit; compiled .NET
+          # bytes are bound to the tested source tree, which survives squash.
+          dotnet publish src/WindowsAdminMcp/WindowsAdminMcp.csproj -c Release -r win-x64 --self-contained true --no-restore "-p:SourceRevisionId=$tree" -o "${{ runner.temp }}/WindowsAdminMcpCandidate"
           if ($LASTEXITCODE -ne 0) { throw 'R1_PUBLISH_FAILED' }
       - name: Assert published TCP MCP input and output schemas
         shell: pwsh
@@ -172,7 +209,9 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $package=Join-Path "${{ runner.temp }}" 'WindowsAdminMCP-win-x64.zip'
-          $receipt=./installer/New-NativePackage.ps1 -PublishDirectory "${{ runner.temp }}/WindowsAdminMcpCandidate" -Output $package -Commit $env:GITHUB_SHA | ConvertFrom-Json
+          $tree=(& git rev-parse 'HEAD^{tree}').Trim()
+          if($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[a-f0-9]{40}$'){throw 'PACKAGE_TREE_UNAVAILABLE'}
+          $receipt=./installer/New-NativePackage.ps1 -PublishDirectory "${{ runner.temp }}/WindowsAdminMcpCandidate" -Output $package -Commit $env:GITHUB_SHA -SourceTree $tree | ConvertFrom-Json
           Write-Host ("NATIVE_PACKAGE_SHA256="+$receipt.sha256)
           if($env:GITHUB_EVENT_NAME -eq 'pull_request'){
             ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -SmokeOnly

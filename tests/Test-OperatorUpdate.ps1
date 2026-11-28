@@ -2,8 +2,43 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../installer/Update-Native.ps1')
 . (Join-Path $PSScriptRoot '../installer/Update-OperatorTask.ps1')
+. (Join-Path $PSScriptRoot '../installer/Bootstrap-PinnedUpdate.ps1') -Action Start -ExpectedCommit ('a'*40) -OperationId ('b'*32)
 function Check($ok,$name){if(-not $ok){throw "FAIL $name"};Write-Host "PASS $name"}
 function Reject([scriptblock]$body,[string]$prefix){try{& $body;return $false}catch{return $_.Exception.Message.StartsWith($prefix,[StringComparison]::Ordinal)}}
+$identity=[pscustomobject]@{commit=('a'*40);source_tree=('b'*40)}
+Check (Test-UpdateBuildIdentity $identity ('0.8.1-dev+'+('b'*40))) 'operator.tree_identity_for_reused_binary'
+Check (-not(Test-UpdateBuildIdentity $identity ('0.8.1-dev+'+('a'*40)))) 'operator.manifest_commit_cannot_replace_tree_identity'
+Check (Test-UpdateBuildIdentity ([pscustomobject]@{commit=('a'*40)}) ('0.8.1-dev+'+('a'*40))) 'operator.legacy_commit_embedded_in_binary'
+$oldId='d'*32;$oldCommit='a'*40;$bootstrapId='c'*32;$bootstrapCommit='b'*40
+$oldScript='C:\Program Files\WindowsAdminMCP\native\installer\Update-Native.ps1'
+$bootstrapScript='C:\Program Files\WindowsAdminMCP-bootstrap\installer\Update-Native.ps1'
+$operatorPwsh='C:\Program Files\PowerShell\7\pwsh.exe'
+$fixtureTask=[pscustomobject]@{State='Ready';Principal=[pscustomobject]@{UserId='ACME\Admin';LogonType='Interactive';RunLevel='Highest'};
+    Actions=@([pscustomobject]@{Execute=$operatorPwsh;Arguments=(New-OperatorArguments $oldScript 'accept' $oldId $oldCommit)})}
+$fixtureReceipt=@{state='COMPLETED';operation_id=$oldId;operation_action='ACCEPT';commit=$oldCommit}
+Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh
+Check $true 'operator.bootstrap_can_replace_only_verified_completed_task'
+$fixtureReceipt.state='RUNNING'
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_refuses_unconfirmed_previous_effect'
+$fixtureReceipt.state='COMPLETED'
+$fixtureTask.Actions[0].Arguments=New-OperatorArguments $bootstrapScript 'update' $bootstrapId $bootstrapCommit
+$fixtureReceipt.operation_id=$bootstrapId;$fixtureReceipt.operation_action='REQUEST';$fixtureReceipt.commit=$bootstrapCommit
+Assert-BootstrapFinish $fixtureTask $fixtureReceipt $bootstrapScript 'ACME\Admin' '' $operatorPwsh $bootstrapCommit $bootstrapId
+Check $true 'operator.bootstrap_finalize_exact_task_and_receipt'
+$fixtureReceipt.state='FAILED'
+Check (Reject {Assert-BootstrapFinish $fixtureTask $fixtureReceipt $bootstrapScript 'ACME\Admin' '' $operatorPwsh $bootstrapCommit $bootstrapId} 'BOOTSTRAP_RESULT_NOT_VERIFIED') 'operator.bootstrap_does_not_hide_failed_trial'
+$fixtureReceipt.state='COMPLETED'
+$fixtureTask.Actions[0].Arguments+= ' -Unexpected'
+Check (Reject {Assert-BootstrapFinish $fixtureTask $fixtureReceipt $bootstrapScript 'ACME\Admin' '' $operatorPwsh $bootstrapCommit $bootstrapId} 'BOOTSTRAP_TASK_NOT_FINISHED_OR_CHANGED') 'operator.bootstrap_refuses_changed_task'
+$bootstrapTokens=$null;$bootstrapErrors=$null
+$bootstrapAst=[Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot '../installer/Bootstrap-PinnedUpdate.ps1'),[ref]$bootstrapTokens,[ref]$bootstrapErrors)
+$bootstrapShadow=@($bootstrapAst.FindAll({param($node)
+    $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+    $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+    $node.Left.VariablePath.UserPath -ieq 'Action'
+},$true))
+Check ($bootstrapErrors.Count -eq 0 -and $bootstrapShadow.Count -eq 0) 'operator.bootstrap_preserves_validated_action'
 $entrypoint=Join-Path $PSScriptRoot '../WindowsAdminMCP.ps1'
 Check (Reject {& $entrypoint -Action update} 'UPDATE_EXPECTED_COMMIT_REQUIRED') 'operator.entrypoint_rejects_unpinned_update'
 $doctorVerified=[pscustomobject]@{schemaVersion=2;package=[pscustomobject]@{status='VERIFIED'}}

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$PublishDirectory,
       [Parameter(Mandatory)][string]$Output,
-      [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit)
+      [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
+      [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceTree)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 & (Join-Path $PSScriptRoot 'Sync-VendorLock.ps1')|Out-Null
 . (Join-Path $PSScriptRoot 'VendorLock.Generated.ps1')
@@ -44,7 +45,8 @@ try{
     $product=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $native 'WindowsAdminMCP.exe')).ProductVersion
     $mcpVersion=($product -split '\+')[0]
     if($mcpVersion -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$'){throw 'MCP_VERSION_METADATA_INVALID'}
-    $metadata=[ordered]@{schema=1;commit=$Commit;mcp_version=$mcpVersion;vendor_version=$VendorLockVersion;vendor_zip_sha256=$VendorLockZipSha256;store_schema=4;files=$files}
+    if($product -cne ($mcpVersion+'+'+$SourceTree)){throw 'PACKAGE_BUILD_TREE_IDENTITY_MISMATCH'}
+    $metadata=[ordered]@{schema=1;commit=$Commit;source_tree=$SourceTree;mcp_version=$mcpVersion;vendor_version=$VendorLockVersion;vendor_zip_sha256=$VendorLockZipSha256;store_schema=4;files=$files}
     [IO.File]::WriteAllText((Join-Path $stage 'manifest.json'),($metadata|ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
     [IO.Compression.ZipFile]::CreateFromDirectory($stage,$Output,[IO.Compression.CompressionLevel]::Optimal,$false)
     [pscustomobject]@{package=$Output;sha256=(Get-FileHash -LiteralPath $Output).Hash;files=$files.Count;commit=$Commit}|ConvertTo-Json -Compress

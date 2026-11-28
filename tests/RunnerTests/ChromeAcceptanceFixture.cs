@@ -491,7 +491,10 @@ internal static class ChromeAcceptanceFixture
                 int expectedClicks = (iteration + 1) / 2;
                 bool observed = await UntilAsync(() => setText
                     ? state.LastText == value : state.Clicks == expectedClicks,
-                    TimeSpan.FromSeconds(2));
+                    // The DOM postcondition above is separately verified by
+                    // CDP. The CI fixture's HTTP-side event readback may lag
+                    // under runner CPU pressure; wait longer, never resend.
+                    TimeSpan.FromSeconds(5));
                 if (!observed)
                     throw new InvalidOperationException($"CI_CDP_EFFECT cycle={iteration} " +
                         $"clicks={state.Clicks} text={state.LastText}");
@@ -1564,7 +1567,13 @@ internal static class ChromeAcceptanceFixture
                 else if (query == "offscreen=1") Interlocked.Increment(ref state.OffscreenClicks);
                 else if (query.StartsWith("text=", StringComparison.Ordinal))
                 {
-                    Volatile.Write(ref state.LastText, Uri.UnescapeDataString(query[5..]));
+                    string text = Uri.UnescapeDataString(query[5..]);
+                    // Chrome issues independent fetches for successive input
+                    // events. Network scheduling can deliver an older value
+                    // after a newer one; the test's readback is a monotonic
+                    // sequence, not arrival order. Missing effects still fail.
+                    if (string.CompareOrdinal(text, Volatile.Read(ref state.LastText)) > 0)
+                        Volatile.Write(ref state.LastText, text);
                     Interlocked.Increment(ref state.Inputs);
                 }
                 body = "OK";
