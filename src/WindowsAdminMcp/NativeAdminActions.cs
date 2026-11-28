@@ -345,7 +345,7 @@ internal static class NativeAdminControl
 public sealed class NativeAdminTools
 {
     [McpServerTool(Name="windows.admin_action",UseStructuredContent=true),
-     Description("Guarded native service/task START/STOP/PAUSE/CONTINUE/ENABLE/DISABLE. Requires exact target, pre-state, GUID operation_id and confirmation. SERVICE_STOP needs allow_disruptive; protected targets are blocked. After unknown effect, query the receipt with read_only=true; never replay. Elevated USER only.")]
+     Description("Guarded service/task changes: exact target, pre-state, GUID, confirm; disruptive opt-in. Unknown effect: read_only receipt, no replay. USER.")]
     public static async Task<NativeAdminResult> Action(NativeAdminAction action,string target,
         string operation_id,NativeAdminState expected_state,bool confirm=false,
         bool allow_disruptive=false,bool read_only=false,

@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 public sealed class SystemTools
 {
     [McpServerTool(Name="windows.system_query",UseStructuredContent=true),
-     Description("Native read-only processes, services, interfaces, TCP, Event Log, registry and Task Scheduler. Exact target or paged list; no PowerShell.")]
+     Description("Read-only native processes/services/network/events/registry/tasks. Exact or paged; no PowerShell.")]
     public static Task<SystemQueryResult> Query(SystemQueryKind kind,int? pid=null,
         string? service_name=null,int page_size=50,int offset=0,
         SystemEventLogKind? event_log=null,int? event_id=null,

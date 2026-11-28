@@ -33,7 +33,7 @@ public sealed record TcpConnectionsResult(
 public sealed class TcpConnectionTools
 {
     [McpServerTool(Name="windows.tcp_connections", UseStructuredContent=true),
-     Description("Read-only paged Windows TCP IPv4/IPv6 connections with owning PID/state; optional exact PID. No outbound connections.")]
+     Description("Read-only paged TCP IPv4/IPv6 owning PID/state; optional PID filter. No outbound I/O.")]
     public static Task<TcpConnectionsResult> Query(int? pid=null,int page_size=50,int offset=0,
         CancellationToken cancellationToken=default) =>
         Task.FromResult(TcpConnectionsResult.FromSnapshot(SystemSnapshot.Observe(

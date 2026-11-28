@@ -367,13 +367,13 @@ internal static class NativeProcessWaitChain
 public sealed class ExpertDiagnosticsTools
 {
     [McpServerTool(Name = "windows.file_acl", UseStructuredContent = true),
-     Description("Read-only owner/group SID and paged DACL/ACEs (Win32). Distinguishes NULL, empty and missing DACL; no SACL or privilege changes. USER context.")]
+     Description("Read-only Win32 owner/group SID and paged DACL/ACEs; distinguishes NULL/empty/missing. USER; no SACL.")]
     public static Task<FileAclResult> FileAcl(string path, int page_size = 32,
         int offset = 0, CancellationToken cancellationToken = default) =>
         Task.FromResult(NativeFileAcl.Observe(path, page_size, offset, cancellationToken));
 
     [McpServerTool(Name = "windows.process_wait_chain", UseStructuredContent = true),
-     Description("Read-only Win32 wait chains by PID: 1..8 threads/page, 16 nodes/thread, 4 s timeout. Reports access failures; no SeDebugPrivilege. USER context.")]
+     Description("Read-only Win32 wait chains by PID, paged; USER, 4 s timeout, no SeDebugPrivilege.")]
     public static Task<ProcessWaitChainResult> ProcessWaitChain(int pid,
         int page_size = 4, int offset = 0, CancellationToken cancellationToken = default) =>
         NativeProcessWaitChain.ObserveAsync(pid, page_size, offset, cancellationToken);

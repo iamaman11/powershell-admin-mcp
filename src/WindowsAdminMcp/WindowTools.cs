@@ -33,7 +33,7 @@ public sealed record WindowListResult(
 public sealed class WindowTools
 {
     [McpServerTool(Name = "windows.manage_window",UseStructuredContent = true),
-     Description("Win32 ACTIVATE/RESTORE/MINIMIZE/MAXIMIZE/MOVE/RESIZE/CLOSE for exact window identity; CLOSE posts WM_CLOSE without killing process.")]
+     Description("Win32 window ACTIVATE/RESTORE/MINIMIZE/MAXIMIZE/MOVE/RESIZE/CLOSE; CLOSE posts WM_CLOSE.")]
     public static async Task<WindowManageResult> ManageWindow(string window_id,WindowManageAction action,
         int? x=null,int? y=null,int? width=null,int? height=null,CancellationToken cancellationToken=default)
     {
@@ -143,7 +143,7 @@ public sealed class WindowTools
     }
 
     [McpServerTool(Name = "windows.invoke_element", UseStructuredContent = true),
-     Description("Act on exact UIA/Chrome element. BACKGROUND_ONLY uses consented CDP; native UIA/input needs ALLOW_FOREGROUND_INPUT. Verify expected change; no blind replay.")]
+     Description("Exact UIA/Chrome action. BACKGROUND_ONLY: consented CDP; native input needs opt-in. No replay.")]
     public static async Task<WindowActionResult> InvokeElement(string window_id, string element_id,
         WindowActionKind action, string? value = null, bool confirm = true,
         string? element_path = null, string? expected_name = null,
@@ -194,7 +194,7 @@ public sealed class WindowTools
     }
 
     [McpServerTool(Name="windows.invoke_locator",UseStructuredContent=true),
-     Description("Act once on exact UIA locator. BACKGROUND_ONLY/CDP_ONLY block native UIA; foreground requires explicit input opt-in. Verify effect; no replay.")]
+     Description("Exact UIA locator action. BACKGROUND_ONLY/CDP_ONLY block native input; foreground needs opt-in. No replay.")]
     public static async Task<WindowActionResult> InvokeLocator(string window_id,WindowActionKind action,
         string? automation_id=null,string? name=null,WindowRoleFilter? role=null,
         string? value=null,bool confirm=true,

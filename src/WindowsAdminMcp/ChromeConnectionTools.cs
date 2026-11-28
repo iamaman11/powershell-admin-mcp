@@ -103,7 +103,7 @@ internal sealed record ChromeConnectionRequest(string WindowId, string ExpectedP
 public sealed class ChromeConnectionTools
 {
     [McpServerTool(Name = "windows.chrome_connection", UseStructuredContent = true),
-     Description("Chrome CDP LIST/REQUEST/STATUS/DISCONNECT. USER_BROWSER needs Chrome consent; MANAGED_BROWSER has its own profile. No default foreground activation. Verify tabs separately.")]
+     Description("Chrome CDP LIST/REQUEST/STATUS/DISCONNECT. Consent for USER_BROWSER; no automatic focus.")]
     public static async Task<ChromeConnectionResult> Connection(ChromeConnectionAction action,
         string? window_id = null, string? expected_profile = null,
         bool activate_window_for_consent = false,
