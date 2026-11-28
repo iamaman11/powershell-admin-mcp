@@ -4,6 +4,7 @@ param(
  [ValidateSet('start','status','stop','doctor','test','install','configure','add-tunnel','configure-tunnel','list-tunnels','disable-tunnel','enable-tunnel','remove-tunnel','update','rollback','accept')][string]$Action='status',
  [string]$PackagePath,
  [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
+ [ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit,
  [string]$EvidencePath,
  [switch]$RemoteAcceptanceConfirmed,
  [ValidatePattern('^tunnel_[a-f0-9]{32}$')][string]$TunnelId,
@@ -166,9 +167,11 @@ switch($Action){
   break
  }
  {$_ -in 'update','rollback','accept'} {
+  if($Action -in @('update','accept') -and -not $ExpectedCommit){throw 'UPDATE_EXPECTED_COMMIT_REQUIRED'}
+  if($Action -eq 'rollback' -and $ExpectedCommit){throw 'UPDATE_UNEXPECTED_COMMIT'}
   $update=Join-Path $PSScriptRoot 'installer\Update-Native.ps1'
   if(-not(Test-Path -LiteralPath $update -PathType Leaf)){throw 'UPDATE_FROM_TRUSTED_MAIN_CHECKOUT'}
-  & $update -Action $Action -RemoteAcceptanceConfirmed:$RemoteAcceptanceConfirmed
+  & $update -Action $Action -ExpectedCommit $ExpectedCommit -RemoteAcceptanceConfirmed:$RemoteAcceptanceConfirmed
   break
  }
  'install' {

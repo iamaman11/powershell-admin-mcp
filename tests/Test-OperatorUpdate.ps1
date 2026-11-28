@@ -4,6 +4,8 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../installer/Update-OperatorTask.ps1')
 function Check($ok,$name){if(-not $ok){throw "FAIL $name"};Write-Host "PASS $name"}
 function Reject([scriptblock]$body,[string]$prefix){try{& $body;return $false}catch{return $_.Exception.Message.StartsWith($prefix,[StringComparison]::Ordinal)}}
+$entrypoint=Join-Path $PSScriptRoot '../WindowsAdminMCP.ps1'
+Check (Reject {& $entrypoint -Action update} 'UPDATE_EXPECTED_COMMIT_REQUIRED') 'operator.entrypoint_rejects_unpinned_update'
 $doctorVerified=[pscustomobject]@{schemaVersion=2;package=[pscustomobject]@{status='VERIFIED'}}
 Assert-InstalledDoctorReport $doctorVerified
 Write-Host 'PASS operator.doctor_v2_verified_package_readback'
