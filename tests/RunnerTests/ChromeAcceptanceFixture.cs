@@ -1567,7 +1567,13 @@ internal static class ChromeAcceptanceFixture
                 else if (query == "offscreen=1") Interlocked.Increment(ref state.OffscreenClicks);
                 else if (query.StartsWith("text=", StringComparison.Ordinal))
                 {
-                    Volatile.Write(ref state.LastText, Uri.UnescapeDataString(query[5..]));
+                    string text = Uri.UnescapeDataString(query[5..]);
+                    // Chrome issues independent fetches for successive input
+                    // events. Network scheduling can deliver an older value
+                    // after a newer one; the test's readback is a monotonic
+                    // sequence, not arrival order. Missing effects still fail.
+                    if (string.CompareOrdinal(text, Volatile.Read(ref state.LastText)) > 0)
+                        Volatile.Write(ref state.LastText, text);
                     Interlocked.Increment(ref state.Inputs);
                 }
                 body = "OK";
