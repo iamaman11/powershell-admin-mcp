@@ -345,7 +345,7 @@ internal static class NativeNetworkProbe
 public sealed class NetworkProbeTools
 {
     [McpServerTool(Name = "windows.network_probe", UseStructuredContent = true),
-     Description("Native DNS/TCP/TLS/HTTPS probe to exact host. GET requires opt-in. No credentials, cookies or response body; bounded timeout.")]
+     Description("Native DNS/TCP/TLS/HTTPS probe; GET needs opt-in. No credentials, cookies or body; bounded.")]
     public static Task<NetworkProbeResult> Probe(NetworkProbeKind kind, string host,
         int? port = null, string path_and_query = "/", int timeout_ms = 5000,
         bool allow_http_get = false, int max_response_bytes = 4096,

@@ -9,7 +9,7 @@ using ModelContextProtocol.Server;
 public sealed class ChromeTabTools
 {
     [McpServerTool(Name = "windows.chrome_tab", UseStructuredContent = true),
-     Description("Chrome tabs: LIST/OPEN/NAVIGATE/BACK/FORWARD/RELOAD/CLOSE. WINDOW validates native identity; BROWSER uses exact CDP IDs. Requires consent/confirm; no OS input or effect replay.")]
+     Description("Chrome tab LIST/OPEN/NAVIGATE/BACK/FORWARD/RELOAD/CLOSE. Exact WINDOW/CDP IDs, consent; no replay.")]
     public static async Task<ChromeTabResult> ChromeTab(string window_id, string expected_profile,
         ChromeTabAction action, string? tab_id = null, string? url = null,
         bool background = true, bool confirm = true,

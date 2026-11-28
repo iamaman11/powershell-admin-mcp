@@ -11,7 +11,7 @@ using ModelContextProtocol.Server;
 public sealed class ChromeProtocolTools
 {
     [McpServerTool(Name = "windows.chrome_cdp", UseStructuredContent = true),
-     Description("Consented CDP: DESCRIBE/TARGETS/CALL/SUBSCRIBE/EVENTS/UNSUBSCRIBE. Live schema, exact identity, explicit browser/focus opt-ins. No effect replay.")]
+     Description("Consented CDP DESCRIBE/TARGETS/CALL/SUBSCRIBE/EVENTS/UNSUBSCRIBE; exact target; no replay.")]
     public static async Task<ChromeProtocolResult> ChromeCdp(string window_id,
         string expected_profile, ChromeProtocolAction action,
         string? method = null, string? parameters_json = null, string? tab_id = null,
@@ -27,7 +27,7 @@ public sealed class ChromeProtocolTools
             expected_url, domain, offset, page_size, subscription_id,
             after_sequence, allow_foreground, allow_browser_scope);
         if (!WindowChromeCdp.ValidProtocolRequest(request))
-            return new(ChromeProtocolCode.INVALID_ARGUMENT, action);
+            return WindowChromeCdp.InvalidProtocolRequest(request);
         bool dispatchMayChangeState = action is ChromeProtocolAction.CALL or
             ChromeProtocolAction.SUBSCRIBE or ChromeProtocolAction.UNSUBSCRIBE;
         if (dispatchMayChangeState && !confirm)

@@ -33,7 +33,7 @@ public sealed record WindowListResult(
 public sealed class WindowTools
 {
     [McpServerTool(Name = "windows.manage_window",UseStructuredContent = true),
-     Description("Win32 ACTIVATE/RESTORE/MINIMIZE/MAXIMIZE/MOVE/RESIZE/CLOSE for exact window identity; CLOSE posts WM_CLOSE without killing process.")]
+     Description("Win32 window ACTIVATE/RESTORE/MINIMIZE/MAXIMIZE/MOVE/RESIZE/CLOSE; CLOSE posts WM_CLOSE.")]
     public static async Task<WindowManageResult> ManageWindow(string window_id,WindowManageAction action,
         int? x=null,int? y=null,int? width=null,int? height=null,CancellationToken cancellationToken=default)
     {
@@ -143,7 +143,7 @@ public sealed class WindowTools
     }
 
     [McpServerTool(Name = "windows.invoke_element", UseStructuredContent = true),
-     Description("Act on exact UIA/Chrome element. BACKGROUND_ONLY uses consented CDP; native UIA/input needs ALLOW_FOREGROUND_INPUT. Verify expected change; no blind replay.")]
+     Description("Exact UIA/Chrome action. BACKGROUND_ONLY: consented CDP; native input needs opt-in. No replay.")]
     public static async Task<WindowActionResult> InvokeElement(string window_id, string element_id,
         WindowActionKind action, string? value = null, bool confirm = true,
         string? element_path = null, string? expected_name = null,
@@ -171,7 +171,7 @@ public sealed class WindowTools
             locator_automation_id, locator_name, locator_role,
             InputMode: input_mode, TargetElementId: target_element_id, FilePaths: file_paths,
             BrowserWindowId: browser_window_id);
-        if (!WindowAction.Valid(request)) return new(WindowAction.InvalidCode(request));
+        if (!WindowAction.Valid(request)) return WindowAction.InvalidResult(request);
         if (!confirm) return new(WindowActionCode.CONFIRMATION_REQUIRED);
 
         var status = await AdminTools.Status(cancellationToken: cancellationToken);
@@ -194,8 +194,8 @@ public sealed class WindowTools
     }
 
     [McpServerTool(Name="windows.invoke_locator",UseStructuredContent=true),
-     Description("Act once on exact UIA locator. BACKGROUND_ONLY/CDP_ONLY block native UIA; foreground requires explicit input opt-in. Verify effect; no replay.")]
-    public static Task<WindowActionResult> InvokeLocator(string window_id,WindowActionKind action,
+     Description("Exact UIA locator action. BACKGROUND_ONLY/CDP_ONLY block native input; foreground needs opt-in. No replay.")]
+    public static async Task<WindowActionResult> InvokeLocator(string window_id,WindowActionKind action,
         string? automation_id=null,string? name=null,WindowRoleFilter? role=null,
         string? value=null,bool confirm=true,
         string? expected_name=null,WindowExpectedChange? expected_change=null,
@@ -207,8 +207,14 @@ public sealed class WindowTools
         int? target_x=null,int? target_y=null,
         WindowInputMode input_mode=WindowInputMode.BACKGROUND_ONLY,
         string? target_element_id=null,string[]? file_paths=null,
-        CancellationToken cancellationToken=default)=>
-        InvokeElement(window_id,"locator",action,value,confirm,
+        CancellationToken cancellationToken=default)
+    {
+        if (automation_id is null && name is null && role is null)
+            return new(WindowActionCode.INVALID_ARGUMENT,
+                Detail: "locator: AT_LEAST_ONE_CRITERION_REQUIRED",
+                ArgumentError: new("locator", "AT_LEAST_ONE_CRITERION_REQUIRED",
+                    "automation_id, name, role"));
+        var result = await InvokeElement(window_id,"locator",action,value,confirm,
             expected_name:expected_name,expected_change:expected_change,key:key,
             expected_kind:expected_kind,expected_value:expected_value,
             expected_profile:expected_profile,observation_timeout_ms:observation_timeout_ms,
@@ -218,6 +224,17 @@ public sealed class WindowTools
             locator_automation_id:automation_id,locator_name:name,locator_role:role,
             input_mode:input_mode,target_element_id:target_element_id,file_paths:file_paths,
             cancellationToken:cancellationToken);
+        if (result.ArgumentError is not { } issue) return result;
+        string field = issue.Field switch
+        {
+            "locator_automation_id" => "automation_id",
+            "locator_name" => "name",
+            "locator_role" => "role",
+            _ => issue.Field
+        };
+        return result with { ArgumentError = issue with { Field = field },
+            Detail = $"{field}: {issue.Reason}" };
+    }
 }
 
 internal readonly record struct WindowIdentity(long Handle, int ProcessId, long StartFileTimeUtc, int SessionId);

@@ -84,7 +84,7 @@ internal sealed record UpdateTaskWire(
 public sealed class UpdateTools
 {
     [McpServerTool(Name = "powershell_update", UseStructuredContent = true),
-     Description("Verified Scheduler update and acceptance; status, backup preview/cleanup. Cleanup requires exact plan and commit; preserves rollback.")]
+     Description("Verified update/status/cleanup. Exact plan and commit for cleanup; rollback retained.")]
     public static async Task<UpdateToolResult> Update(UpdateToolAction action,
         bool remote_acceptance_confirmed = false, string? expected_commit = null,
         string? plan_sha256 = null,

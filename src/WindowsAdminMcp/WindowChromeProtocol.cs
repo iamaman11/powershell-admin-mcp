@@ -21,7 +21,7 @@ public enum ChromeProtocolCode
     STALE_WINDOW, PROFILE_MISMATCH, CDP_UNAVAILABLE, CONSENT_PENDING,
     TARGET_NOT_FOUND, TARGET_AMBIGUOUS, CONTEXT_MISMATCH,
     METHOD_NOT_SUPPORTED, PARAMETERS_INVALID, FOREGROUND_NOT_ALLOWED,
-    BROWSER_SCOPE_NOT_ALLOWED, RESULT_TOO_LARGE, EFFECT_UNKNOWN
+    BROWSER_SCOPE_NOT_ALLOWED, RESULT_TOO_LARGE, SUBSCRIPTION_LIMIT_REACHED, EFFECT_UNKNOWN
 }
 
 internal sealed record ChromeProtocolRequest(
@@ -42,6 +42,10 @@ internal sealed record ChromeProtocolRequest(
     [property: JsonPropertyName("allow_foreground")] bool AllowForeground = false,
     [property: JsonPropertyName("allow_browser_scope")] bool AllowBrowserScope = false);
 
+// The validation result contains only field names and bounded format guidance.
+// Caller-supplied JSON, profile values and URLs must never be echoed in errors.
+internal sealed record ChromeProtocolArgumentIssue(string Field, string Reason, string? Allowed = null);
+
 public sealed record ChromeProtocolEvent(
     [property: JsonPropertyName("sequence")] long Sequence,
     [property: JsonPropertyName("method")] string Method,
@@ -61,15 +65,48 @@ public sealed record ChromeProtocolResult(
     [property: JsonPropertyName("broker_owner_pid")] int? BrokerOwnerPid = null,
     [property: JsonPropertyName("trace_id")] string? TraceId = null,
     [property: JsonPropertyName("session_generation")] string? SessionGeneration = null,
-    [property: JsonPropertyName("destination")] ChromeTabDestination? Destination = null)
+    [property: JsonPropertyName("destination")] ChromeTabDestination? Destination = null,
+    [property: JsonPropertyName("argument_error")] ArgumentDiagnostic? ArgumentError = null)
 {
-    // A successful CDP command reply is only an acknowledgement by Chrome. It
-    // is not proof of an external application's persisted state change.
+    // The shared effect_state is the verified state, not the provider's receipt.
+    // A CDP command ACK does not verify Chrome's external-protocol permission,
+    // Windows process creation or the application's readiness.
     [JsonPropertyName("effect_state")]
-    public string EffectState => Action == ChromeProtocolAction.CALL && Status is
+    public WindowEffectState EffectState => Action == ChromeProtocolAction.CALL && Status is
         ChromeProtocolCode.COMPLETED or ChromeProtocolCode.RESULT_TOO_LARGE
-        ? "PROVIDER_ACK_ONLY" : Status == ChromeProtocolCode.EFFECT_UNKNOWN
-            ? "EFFECT_UNKNOWN" : "NO_EFFECT";
+        ? WindowEffectState.EFFECT_UNKNOWN : Status == ChromeProtocolCode.EFFECT_UNKNOWN
+            ? WindowEffectState.EFFECT_UNKNOWN : WindowEffectState.NO_EFFECT;
+
+    [JsonPropertyName("provider_outcome")]
+    public WindowProviderOutcome ProviderOutcome => Status == ChromeProtocolCode.EFFECT_UNKNOWN
+        ? WindowProviderOutcome.UNKNOWN : Action != ChromeProtocolAction.CALL
+        ? WindowProviderOutcome.NOT_DISPATCHED : Status switch
+        {
+            ChromeProtocolCode.COMPLETED or ChromeProtocolCode.RESULT_TOO_LARGE =>
+                WindowProviderOutcome.ACKNOWLEDGED,
+            ChromeProtocolCode.METHOD_NOT_SUPPORTED when Detail == "CHROME_REJECTED_UNKNOWN_METHOD" =>
+                WindowProviderOutcome.REJECTED,
+            _ => WindowProviderOutcome.NOT_DISPATCHED
+        };
+
+    [JsonPropertyName("effect_evidence")]
+    public WindowEffectEvidence EffectEvidence => Action == ChromeProtocolAction.CALL && Status is
+        ChromeProtocolCode.COMPLETED or ChromeProtocolCode.RESULT_TOO_LARGE
+        ? WindowEffectEvidence.PROVIDER_ACK_ONLY : ProviderOutcome == WindowProviderOutcome.REJECTED
+            ? WindowEffectEvidence.PROVIDER_REJECTED : Status == ChromeProtocolCode.EFFECT_UNKNOWN
+            ? WindowEffectEvidence.DISPATCH_OUTCOME_UNKNOWN : WindowEffectEvidence.NOT_DISPATCHED;
+
+    [JsonPropertyName("next_step")]
+    public WindowNextStep NextStep => EffectEvidence switch
+    {
+        WindowEffectEvidence.PROVIDER_ACK_ONLY => WindowNextStep.INSPECT_AND_SUPPLY_POSTCONDITION,
+        WindowEffectEvidence.DISPATCH_OUTCOME_UNKNOWN => WindowNextStep.INSPECT_STATE_DO_NOT_RETRY,
+        _ when Status is ChromeProtocolCode.INVALID_ARGUMENT or ChromeProtocolCode.PARAMETERS_INVALID or
+            ChromeProtocolCode.METHOD_NOT_SUPPORTED => WindowNextStep.FIX_ARGUMENTS,
+        _ when Status is ChromeProtocolCode.CDP_UNAVAILABLE or ChromeProtocolCode.CONSENT_PENDING =>
+            WindowNextStep.CHECK_CHROME_CONNECTION,
+        _ => WindowNextStep.NONE
+    };
 
     [JsonPropertyName("safe_to_retry")]
     public bool SafeToRetry => Status is ChromeProtocolCode.INVALID_ARGUMENT or
@@ -105,39 +142,136 @@ internal static partial class WindowChromeCdp
     private static string? _protocolSubscriptionsGeneration;
 
     internal static bool ValidProtocolRequest(ChromeProtocolRequest request) =>
-        WindowCatalog.TryParseId(request.WindowId, out _) &&
-        request.ExpectedProfile is { Length: >= 1 and <= 100 } &&
-        !string.IsNullOrWhiteSpace(request.ExpectedProfile) &&
-        !request.ExpectedProfile.Contains('\0') && Enum.IsDefined(request.Action) &&
-        request.Method is null or { Length: >= 3 and <= 128 } &&
-        (request.Method is null || ValidProtocolMethod(request.Method)) &&
-        request.Domain is null or { Length: >= 1 and <= 100 } &&
-        (request.Domain is null || request.Domain.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')) &&
-        (request.ParametersJson is null || Encoding.UTF8.GetByteCount(request.ParametersJson) <= ProtocolMaxParametersBytes) &&
-        (request.TabId is null || ValidTargetId(request.TabId)) &&
-        request.BrowserWindowId is null or > 0 &&
-        ContextArgumentError(request.ExpectedProfile, request.ExpectedOrigin, request.ExpectedUrl) is null &&
-        request.Offset is >= 0 and <= 10000 && request.PageSize is >= 1 and <= 100 &&
-        (request.Action is not (ChromeProtocolAction.SUBSCRIBE or ChromeProtocolAction.EVENTS) ||
-            request.PageSize <= 64) &&
-        request.AfterSequence >= 0 &&
-        (request.SubscriptionId is null || request.SubscriptionId is { Length: >= 1 and <= 128 } &&
-            request.SubscriptionId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) &&
-        (request.Action switch
+        ProtocolArgumentIssue(request) is null;
+
+    // Keep validation and error reporting on exactly one path. This is used by
+    // both the MCP frontend and the existing USER broker so malformed calls
+    // always fail *before* Chrome dispatch with a concrete, non-secret field.
+    internal static ChromeProtocolArgumentIssue? ProtocolArgumentIssue(ChromeProtocolRequest request)
+    {
+        static ChromeProtocolArgumentIssue Error(string field, string reason, string? allowed = null) =>
+            new(field, reason, allowed);
+        if (!WindowCatalog.TryParseId(request.WindowId, out _))
+            return Error("window_id", "INVALID_FORMAT", "fresh window_id from windows.list_windows");
+        if (request.ExpectedProfile is not { Length: >= 1 and <= 100 } ||
+            string.IsNullOrWhiteSpace(request.ExpectedProfile) || request.ExpectedProfile.Contains('\0'))
+            return Error("expected_profile", "INVALID_FORMAT", "1..100 non-whitespace characters");
+        if (!Enum.IsDefined(request.Action))
+            return Error("action", "UNSUPPORTED_VALUE", "DESCRIBE|TARGETS|CALL|SUBSCRIBE|EVENTS|UNSUBSCRIBE");
+        if (request.Method is not null &&
+            (request.Method.Length is < 3 or > 128 || !ValidProtocolMethod(request.Method)))
+            return Error("method", "INVALID_FORMAT", "Domain.command, 3..128 ASCII characters");
+        if (request.Domain is not null &&
+            (request.Domain.Length is < 1 or > 100 ||
+             !request.Domain.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
+            return Error("domain", "INVALID_FORMAT", "1..100 ASCII letters, digits or underscore");
+        if (request.ParametersJson is not null &&
+            Encoding.UTF8.GetByteCount(request.ParametersJson) > ProtocolMaxParametersBytes)
+            return Error("parameters_json", "TOO_LARGE", "UTF-8 JSON <= 16384 bytes");
+        if (request.TabId is not null && !ValidTargetId(request.TabId))
+            return Error("tab_id", "INVALID_FORMAT", "fresh hexadecimal target ID from TARGETS");
+        if (request.BrowserWindowId is <= 0)
+            return Error("browser_window_id", "OUT_OF_RANGE", "positive integer from TARGETS");
+        if (ContextArgumentError(request.ExpectedProfile, request.ExpectedOrigin, request.ExpectedUrl)
+            is { } context)
         {
-            ChromeProtocolAction.DESCRIBE => request.ParametersJson is null &&
-                request.TabId is null && request.SubscriptionId is null,
-            ChromeProtocolAction.TARGETS => request.Method is null && request.ParametersJson is null &&
-                request.SubscriptionId is null && request.Domain is null,
-            ChromeProtocolAction.CALL => request.Method is not null && request.SubscriptionId is null &&
-                request.Domain is null,
-            ChromeProtocolAction.SUBSCRIBE => (request.Method is not null ^ request.Domain is not null) &&
-                request.SubscriptionId is null && request.ParametersJson is null,
-            ChromeProtocolAction.EVENTS or ChromeProtocolAction.UNSUBSCRIBE =>
-                request.SubscriptionId is not null && request.Method is null &&
-                request.ParametersJson is null && request.TabId is null && request.Domain is null,
-            _ => false
-        });
+            int colon = context.IndexOf(':');
+            string field = colon >= 0 ? context[..colon] : "expected_origin";
+            return Error(field, context.Contains("does not match", StringComparison.Ordinal)
+                ? "CONTEXT_MISMATCH" : "INVALID_FORMAT", field == "expected_origin"
+                ? "absolute HTTP(S) origin" : "absolute HTTP(S) URL <= 2048 characters");
+        }
+        if (request.Offset is < 0 or > 10000)
+            return Error("offset", "OUT_OF_RANGE", "0..10000");
+        if (request.PageSize is < 1 or > 100 ||
+            (request.Action is ChromeProtocolAction.SUBSCRIBE or ChromeProtocolAction.EVENTS) &&
+            request.PageSize > 64)
+            return Error("page_size", "OUT_OF_RANGE", request.Action is
+                ChromeProtocolAction.SUBSCRIBE or ChromeProtocolAction.EVENTS ? "1..64" : "1..100");
+        if (request.AfterSequence < 0)
+            return Error("after_sequence", "OUT_OF_RANGE", "non-negative integer");
+        if (request.SubscriptionId is not null &&
+            (request.SubscriptionId.Length is < 1 or > 128 ||
+             !request.SubscriptionId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+            return Error("subscription_id", "INVALID_FORMAT", "1..128 ASCII alphanumeric, dash or underscore");
+
+        // Action-specific combinations are deliberately checked before consent
+        // or dispatch; mutually exclusive fields identify the caller's mistake.
+        switch (request.Action)
+        {
+            case ChromeProtocolAction.DESCRIBE:
+                if (request.ParametersJson is not null) return Error("parameters_json", "NOT_ALLOWED_FOR_ACTION");
+                if (request.TabId is not null) return Error("tab_id", "NOT_ALLOWED_FOR_ACTION");
+                if (request.SubscriptionId is not null) return Error("subscription_id", "NOT_ALLOWED_FOR_ACTION");
+                break;
+            case ChromeProtocolAction.TARGETS:
+                if (request.Method is not null) return Error("method", "NOT_ALLOWED_FOR_ACTION");
+                if (request.ParametersJson is not null) return Error("parameters_json", "NOT_ALLOWED_FOR_ACTION");
+                if (request.SubscriptionId is not null) return Error("subscription_id", "NOT_ALLOWED_FOR_ACTION");
+                if (request.Domain is not null) return Error("domain", "NOT_ALLOWED_FOR_ACTION");
+                break;
+            case ChromeProtocolAction.CALL:
+                if (request.Method is null) return Error("method", "REQUIRED", "Domain.command");
+                if (request.SubscriptionId is not null) return Error("subscription_id", "NOT_ALLOWED_FOR_ACTION");
+                if (request.Domain is not null) return Error("domain", "NOT_ALLOWED_FOR_ACTION");
+                break;
+            case ChromeProtocolAction.SUBSCRIBE:
+                if (request.Method is null && request.Domain is null)
+                    return Error("method", "REQUIRED_ONE_OF", "exact method OR domain");
+                if (request.Method is not null && request.Domain is not null)
+                    return Error("domain", "CONFLICT", "exact method OR domain, not both");
+                if (request.SubscriptionId is not null) return Error("subscription_id", "NOT_ALLOWED_FOR_ACTION");
+                if (request.ParametersJson is not null) return Error("parameters_json", "NOT_ALLOWED_FOR_ACTION");
+                break;
+            case ChromeProtocolAction.EVENTS:
+            case ChromeProtocolAction.UNSUBSCRIBE:
+                if (request.SubscriptionId is null)
+                    return Error("subscription_id", "REQUIRED", "ID from SUBSCRIBE");
+                if (request.Method is not null) return Error("method", "NOT_ALLOWED_FOR_ACTION");
+                if (request.ParametersJson is not null) return Error("parameters_json", "NOT_ALLOWED_FOR_ACTION");
+                if (request.TabId is not null) return Error("tab_id", "NOT_ALLOWED_FOR_ACTION");
+                if (request.Domain is not null) return Error("domain", "NOT_ALLOWED_FOR_ACTION");
+                break;
+        }
+        return null;
+    }
+
+    internal static ChromeProtocolResult InvalidProtocolRequest(ChromeProtocolRequest request)
+    {
+        var issue = ProtocolArgumentIssue(request);
+        return new(ChromeProtocolCode.INVALID_ARGUMENT, request.Action,
+            Detail: issue?.Reason ?? "INVALID_ARGUMENT",
+            ArgumentError: issue is null ? null : new(issue.Field, issue.Reason, issue.Allowed));
+    }
+
+    // The connected protocol schema's error includes a parameter path, but not
+    // its value. Only bounded identifier components may be copied into the
+    // diagnostic; arbitrary caller-provided JSON and strings stay private.
+    internal static ArgumentDiagnostic ProtocolParameterDiagnostic(string? schemaError)
+    {
+        string[] parts = schemaError?.Split(':') ?? [];
+        static bool KnownReason(string part) => part is "PARAMETERS_JSON_INVALID" or
+            "PARAMETERS_MUST_BE_JSON_OBJECT" or "PARAMETER_OBJECT_INVALID" or
+            "MISSING_PARAMETER" or "UNKNOWN_PARAMETER" or "PARAMETER_TYPE_MISMATCH" or
+            "PARAMETER_ENUM_MISMATCH" or "PARAMETER_NESTING_TOO_DEEP" or
+            "UNRESOLVED_PROTOCOL_REFERENCE";
+        int reasonIndex = Array.FindIndex(parts, KnownReason);
+        string reason = reasonIndex >= 0 ? parts[reasonIndex] : "SCHEMA_VALIDATION_FAILED";
+        List<string> names = reasonIndex > 0 ? parts.Take(reasonIndex).ToList() : [];
+        if ((reason is "MISSING_PARAMETER" or "UNKNOWN_PARAMETER") &&
+            reasonIndex >= 0 && reasonIndex + 1 < parts.Length)
+            names.Add(parts[reasonIndex + 1]);
+        bool boundedNames = names.Count is > 0 and <= 8 &&
+            names.All(name => name.Length is >= 1 and <= 64 &&
+                name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
+        string field = boundedNames ? "parameters_json." + string.Join(".", names) : "parameters_json";
+        string allowed = "JSON object matching the connected Chrome DESCRIBE(method) schema";
+        if (reason == "PARAMETER_TYPE_MISMATCH" && reasonIndex + 1 < parts.Length &&
+            parts[reasonIndex + 1] is "string" or "binary" or "boolean" or "integer" or
+                "number" or "array" or "object")
+            allowed = parts[reasonIndex + 1];
+        return new(field, reason, allowed, "DESCRIBE_METHOD");
+    }
 
     private static bool ValidProtocolMethod(string method)
     {
@@ -150,7 +284,7 @@ internal static partial class WindowChromeCdp
     internal static ChromeProtocolResult ProtocolInWorker(ChromeProtocolRequest request)
     {
         if (!ValidProtocolRequest(request))
-            return new(ChromeProtocolCode.INVALID_ARGUMENT, request.Action);
+            return InvalidProtocolRequest(request);
         using var self = Process.GetCurrentProcess();
         if (WindowCatalog.ResolveId(request.WindowId, self.SessionId, out var hwnd) != WindowResolveCode.OK)
             return new(ChromeProtocolCode.STALE_WINDOW, request.Action);
@@ -301,7 +435,9 @@ internal static partial class WindowChromeCdp
             !TryFindCommand(verifiedSchema, request.Method!, out command)))
             return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action,
                 Detail: isEvent ? "EVENT_NOT_IN_CONNECTED_CHROME_PROTOCOL" :
-                    "NOT_IN_CONNECTED_CHROME_PROTOCOL", Method: eventMethod);
+                    "NOT_IN_CONNECTED_CHROME_PROTOCOL", Method: eventMethod,
+                ArgumentError: new(isEvent && request.Domain is not null ? "domain" : "method",
+                    "UNSUPPORTED_VALUE", "method or domain from DESCRIBE", "DESCRIBE_METHOD"));
 
         // A target-session CALL is always bound to one proven HWND and exact tab.
         // Browser-scoped commands can modify other profiles, so require an
@@ -313,7 +449,9 @@ internal static partial class WindowChromeCdp
         {
             if (request.AllowBrowserScope && request.BrowserWindowId is null)
                 return new(ChromeProtocolCode.INVALID_ARGUMENT, request.Action,
-                    Detail: "BROWSER_SCOPE_TARGET_REQUIRES_EXACT_BROWSER_WINDOW_ID");
+                    Detail: "BROWSER_SCOPE_TARGET_REQUIRES_EXACT_BROWSER_WINDOW_ID",
+                    ArgumentError: new("browser_window_id", "REQUIRED",
+                        "positive browser window ID from TARGETS"));
             var targets = request.AllowBrowserScope
                 ? await BrowserTargets(cdp, request.BrowserWindowId, request.TabId)
                 : await TargetsForWindow(cdp, hwnd, request.WindowId, timeout.Token,
@@ -343,8 +481,10 @@ internal static partial class WindowChromeCdp
         if (request.Action == ChromeProtocolAction.SUBSCRIBE)
         {
             if (ProtocolSubscriptions.Count >= 16)
-                return new(ChromeProtocolCode.INVALID_ARGUMENT, request.Action,
-                    Detail: "SUBSCRIPTION_LIMIT_REACHED");
+                return new(ChromeProtocolCode.SUBSCRIPTION_LIMIT_REACHED, request.Action,
+                    Detail: "SUBSCRIPTION_LIMIT_REACHED",
+                    ArgumentError: new("subscription_id", "QUOTA_EXCEEDED",
+                        "at most 16 active subscriptions", "UNSUBSCRIBE_OR_WAIT"));
             string id = cdp.Subscribe(eventMethod, sessionId, request.PageSize);
             ProtocolSubscriptions[id] = new(request.WindowId, request.ExpectedProfile,
                 request.TabId, selectedWindow, request.ExpectedOrigin, request.ExpectedUrl,
@@ -363,8 +503,11 @@ internal static partial class WindowChromeCdp
                 request.ParametersJson, out parametersFromSchema, out schemaError)
             : TryParseProtocolObject(request.ParametersJson, out parametersFromSchema, out schemaError);
         if (!validParameters)
+        {
+            var issue = ProtocolParameterDiagnostic(schemaError);
             return new(ChromeProtocolCode.PARAMETERS_INVALID, request.Action,
-                Detail: schemaError, Method: request.Method);
+                Detail: issue.Reason, Method: request.Method, ArgumentError: issue);
+        }
 
         // CDP dynamic commands may change focus indirectly (e.g. arbitrary
         // JavaScript). There is no honest universal foreground guarantee.
@@ -378,7 +521,9 @@ internal static partial class WindowChromeCdp
         {
             if (rejected.Data["cdp_error_code"] is int code && code == -32601)
                 return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action,
-                    Detail: "CHROME_REJECTED_UNKNOWN_METHOD", Method: request.Method);
+                    Detail: "CHROME_REJECTED_UNKNOWN_METHOD", Method: request.Method,
+                    ArgumentError: new("method", "UNSUPPORTED_VALUE",
+                        "method from connected Chrome DESCRIBE", "DESCRIBE_METHOD"));
             // Chrome rejected a *dispatched* request. The generic bridge cannot
             // prove whether any side effect preceded that rejection.
             return new(ChromeProtocolCode.EFFECT_UNKNOWN, request.Action,
@@ -568,7 +713,9 @@ internal static partial class WindowChromeCdp
             string domain = method[..method.IndexOf('.')];
             if (!available.Any(x => StringProperty(x, "name") == domain))
                 return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action,
-                    Detail: "DOMAIN_NOT_IN_CONNECTED_CHROME_PROTOCOL");
+                    Detail: "DOMAIN_NOT_IN_CONNECTED_CHROME_PROTOCOL",
+                    ArgumentError: new("method", "UNSUPPORTED_VALUE",
+                        "domain in connected Chrome DESCRIBE", "DESCRIBE_METHOD"));
             return new(ChromeProtocolCode.COMPLETED, request.Action,
                 Detail: "WEBSOCKET_DOMAINS_ONLY_METHOD_SIGNATURE_UNAVAILABLE",
                 Method: method, Data: JsonSerializer.SerializeToElement(new
@@ -582,7 +729,9 @@ internal static partial class WindowChromeCdp
             var matched = available.FirstOrDefault(x => StringProperty(x, "name") == domainName);
             if (matched.ValueKind == JsonValueKind.Undefined)
                 return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action,
-                    Detail: "DOMAIN_NOT_IN_CONNECTED_CHROME_PROTOCOL");
+                    Detail: "DOMAIN_NOT_IN_CONNECTED_CHROME_PROTOCOL",
+                    ArgumentError: new("domain", "UNSUPPORTED_VALUE",
+                        "domain in connected Chrome DESCRIBE", "DESCRIBE_METHOD"));
             return new(ChromeProtocolCode.COMPLETED, request.Action,
                 Detail: "WEBSOCKET_DOMAINS_ONLY_METHOD_SIGNATURE_UNAVAILABLE",
                 Data: JsonSerializer.SerializeToElement(new
@@ -611,7 +760,10 @@ internal static partial class WindowChromeCdp
         if (request.Method is not null)
         {
             if (!TryFindCommand(schema, request.Method, out var command))
-                return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action);
+                return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action,
+                    Detail: "METHOD_NOT_IN_CONNECTED_CHROME_PROTOCOL",
+                    ArgumentError: new("method", "UNSUPPORTED_VALUE",
+                        "method from connected Chrome DESCRIBE", "DESCRIBE_METHOD"));
             return Bounded(new(ChromeProtocolCode.COMPLETED, request.Action,
                 Method: request.Method, Data: command.Clone()));
         }
@@ -640,7 +792,9 @@ internal static partial class WindowChromeCdp
                     })));
             }
             return new(ChromeProtocolCode.METHOD_NOT_SUPPORTED, request.Action,
-                Detail: "DOMAIN_NOT_IN_CONNECTED_CHROME_PROTOCOL");
+                Detail: "DOMAIN_NOT_IN_CONNECTED_CHROME_PROTOCOL",
+                ArgumentError: new("domain", "UNSUPPORTED_VALUE",
+                    "domain in connected Chrome DESCRIBE", "DESCRIBE_METHOD"));
         }
         var all = domains.ToArray();
         return Bounded(new(ChromeProtocolCode.COMPLETED, request.Action,

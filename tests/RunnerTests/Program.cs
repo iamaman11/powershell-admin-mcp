@@ -166,6 +166,7 @@ NetworkProbeAcceptance.Run();
 await NetworkProbeAcceptance.RunLoopbackAsync();
 await ExpertDiagnosticsAcceptance.RunAsync();
 AdminActionFixture.Run();
+EffectContractsAcceptanceFixture.Run(Check);
 
 // Exercise the owned, throwaway Chrome browser before the remaining native
 // window tests, so their accessibility activity cannot disturb its toolbar.
@@ -1028,6 +1029,7 @@ Check(historicTrial is {Stage:"trial_not_ready",RollbackPending:true,
     "update.historic_trial_stage_separate_from_current_readback");
 var testWindowIdentity = new WindowIdentity(0x12345, 4242, 133700000000000000, 1);
 string testWindowId = WindowCatalog.FormatId(testWindowIdentity);
+CdpContractFixture.Run(testWindowId);
 Check(WindowCatalog.TryParseId(testWindowId, out var decodedWindowId) && decodedWindowId == testWindowIdentity &&
     !WindowCatalog.TryParseId("w1:bad:token", out _) &&
     !WindowCatalog.TryParseId("w1:0:1:1:1", out _), "windows.stable_ref_contract");
@@ -1767,8 +1769,10 @@ Check(WindowChromeCdp.ValidProtocolRequest(protocolDescribe) &&
     !WindowChromeBroker.ReplyMatches(new(Protocol:protocolDescribe),
         new(Action:new(WindowActionCode.COMPLETED))),
     "chrome.protocol_generic_requests_typed_and_reuse_existing_broker");
-Check(!protocolUnknownEffect.SafeToRetry && protocolUnknownEffect.EffectState == "EFFECT_UNKNOWN" &&
-    protocolProviderAck.EffectState == "PROVIDER_ACK_ONLY" &&
+Check(!protocolUnknownEffect.SafeToRetry &&
+    protocolUnknownEffect.EffectState == WindowEffectState.EFFECT_UNKNOWN &&
+    protocolProviderAck.EffectState == WindowEffectState.EFFECT_UNKNOWN &&
+    protocolProviderAck.EffectEvidence == WindowEffectEvidence.PROVIDER_ACK_ONLY &&
     !new ChromeProtocolResult(ChromeProtocolCode.COMPLETED,
         ChromeProtocolAction.CALL).SafeToRetry &&
     new ChromeProtocolResult(ChromeProtocolCode.METHOD_NOT_SUPPORTED,

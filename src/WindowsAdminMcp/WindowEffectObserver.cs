@@ -3,28 +3,39 @@ using System.Windows.Automation;
 
 // Read-only postcondition checks live in the disposable UIA worker. The
 // dispatch path runs at most once, even when the provider reports an error.
-internal sealed record WindowEffectBaseline(string[] Identities);
+internal sealed record WindowEffectBaseline(string[] Identities, bool Complete = true);
 
 internal static class WindowEffectObserver
 {
+    // Do not infer a *new* native window from a snapshot truncated by the
+    // desktop inventory limit. A pre-existing window beyond the limit could
+    // otherwise look like a newly created one after windows are reordered.
+    private const int NativeWindowSnapshotLimit = 2048;
+
     internal static WindowEffectBaseline Capture(WindowActionRequest request)
     {
         if (request.ExpectedName is null) return new([]);
         return request.ExpectedKind switch
         {
-            WindowExpectedKind.PROCESS_STARTED => new(ProcessIdentities(request.ExpectedName)),
-            WindowExpectedKind.WINDOW_CREATED => new(WindowIdentities(request.ExpectedName)),
+            WindowExpectedKind.PROCESS_STARTED => ProcessIdentities(request.ExpectedName),
+            WindowExpectedKind.WINDOW_CREATED => WindowIdentities(request.ExpectedName),
             _ => new([])
         };
     }
+
+    // Pure comparison used by both the UIA and the consented CDP action paths.
+    // Incomplete snapshots are deliberately not enough to claim an effect.
+    internal static bool NewlyObserved(WindowEffectBaseline before, WindowEffectBaseline after) =>
+        before.Complete && after.Complete &&
+        after.Identities.Except(before.Identities, StringComparer.Ordinal).Any();
 
     internal static bool Check(WindowActionRequest request, WindowEffectBaseline baseline)
     {
         if (request.ExpectedKind is WindowExpectedKind.PROCESS_STARTED or WindowExpectedKind.WINDOW_CREATED)
         {
-            string[] current = request.ExpectedKind == WindowExpectedKind.PROCESS_STARTED
+            WindowEffectBaseline current = request.ExpectedKind == WindowExpectedKind.PROCESS_STARTED
                 ? ProcessIdentities(request.ExpectedName!) : WindowIdentities(request.ExpectedName!);
-            return current.Except(baseline.Identities, StringComparer.Ordinal).Any();
+            return NewlyObserved(baseline, current);
         }
         if (request.ExpectedKind == WindowExpectedKind.WINDOW_TITLE)
             return WindowAction.WindowTitlePresent(request.WindowId, request.ExpectedName!);
@@ -46,22 +57,29 @@ internal static class WindowEffectObserver
         return root is not null && WindowAction.ExpectedEnabledPresent(root, name, enabled);
     }
 
-    private static string[] WindowIdentities(string title)
+    private static WindowEffectBaseline WindowIdentities(string title)
     {
         using var current = Process.GetCurrentProcess();
-        return WindowCatalog.List(100, current.SessionId).Windows
+        var inventory = WindowCatalog.List(NativeWindowSnapshotLimit, current.SessionId);
+        return new(inventory.Windows
             .Where(w => string.Equals(w.Title, title, StringComparison.Ordinal))
-            .Select(w => w.WindowId).ToArray();
+            .Select(w => w.WindowId).ToArray(),
+            inventory.Status == WindowListCode.COMPLETED &&
+            inventory.Windows.Length < NativeWindowSnapshotLimit);
     }
 
-    private static string[] ProcessIdentities(string name)
+    private static WindowEffectBaseline ProcessIdentities(string name)
     {
         if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
         using var current = Process.GetCurrentProcess();
-        var processes = Process.GetProcessesByName(name);
+        Process[] processes;
+        try { processes = Process.GetProcessesByName(name); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        { return new([], Complete: false); }
         try
         {
             var result = new List<string>();
+            bool complete = true;
             foreach (var process in processes)
             {
                 try
@@ -70,9 +88,9 @@ internal static class WindowEffectObserver
                         result.Add($"{process.Id}:{process.StartTime.ToFileTimeUtc()}");
                 }
                 catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
-                { /* A process exited or is inaccessible; it cannot confirm an effect. */ }
+                { complete = false; /* An omitted identity cannot prove creation. */ }
             }
-            return result.ToArray();
+            return new(result.ToArray(), Complete: complete);
         }
         finally { foreach (var process in processes) process.Dispose(); }
     }

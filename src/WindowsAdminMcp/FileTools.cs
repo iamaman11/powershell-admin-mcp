@@ -8,7 +8,7 @@ using ModelContextProtocol.Server;
 public sealed class FileTools
 {
     [McpServerTool(Name = "windows.file_query", UseStructuredContent = true),
-     Description("Native file STAT or paged directory LIST, with exact USER/SYSTEM context and change-aware cursor.")]
+     Description("File STAT or paged LIST, USER/SYSTEM, change-aware cursor.")]
     public static Task<NativeFileReply> Query(FileQueryAction action, string path,
         int page_size = 50, string? cursor = null, bool include_sha256 = false,
         CommandContext execution_context = CommandContext.USER,
@@ -21,7 +21,7 @@ public sealed class FileTools
             }, path, execution_context, page_size, cursor, include_sha256), cancellationToken);
 
     [McpServerTool(Name = "windows.file_read_chunk", UseStructuredContent = true),
-     Description("Read exact binary file bytes (base64), offset 0..EOF, length 1..262144, SHA256 and version.")]
+     Description("Read base64 file bytes by offset/length (max 262144), SHA256 and version.")]
     public static Task<NativeFileReply> ReadChunk(string path, long offset, int length = 65536,
         string? expected_version = null, CommandContext execution_context = CommandContext.USER,
         CancellationToken cancellationToken = default) =>
@@ -29,10 +29,7 @@ public sealed class FileTools
             Offset:offset, Length:length, ExpectedVersion:expected_version), cancellationToken);
 
     [McpServerTool(Name="windows.file_manage",UseStructuredContent=true),
-     Description("Native MKDIR/COPY/MOVE/DELETE, USER or SYSTEM, with durable GUID N operation_id. " +
-         "Directory COPY/DELETE requires recursive=true; MOVE is same-volume atomic. " +
-         "read_only=true queries the receipt without modifying files; never retry EFFECT_UNKNOWN blindly. " +
-         "Optional expected_version and expected_sha256 together protect a source file from changes.")]
+     Description("MKDIR/COPY/MOVE/DELETE: GUID, USER/SYSTEM, recursive opt-in. read_only receipt; version/SHA256 guard; no replay.")]
     public static async Task<FileManageReply> Manage(FileManageAction action,string path,string operation_id,
         string? destination=null,bool recursive=false,string? expected_version=null,
         string? expected_sha256=null,bool read_only=false,
@@ -69,7 +66,7 @@ public sealed class FileTools
     }
 
     [McpServerTool(Name="windows.file_write",UseStructuredContent=true),
-     Description("WRITE_ATOMIC writes up to 16 KiB of base64 in one call; optional expected_bytes and expected_sha256 must match decoded content. Larger files use BEGIN/APPEND/COMMIT. Supply stable operation_id (GUID N format). STATUS recovers lost replies. CAS replacement requires expected_version and original_sha256.")]
+     Description("Base64 atomic write <=16 KiB; else BEGIN/APPEND/COMMIT. GUID receipt via STATUS; CAS requires version/SHA256.")]
     public static async Task<FileWriteReply> Write(FileWriteAction action,string path,string operation_id,
         long? expected_bytes=null,string? expected_sha256=null,
         FileOverwritePolicy overwrite_policy=FileOverwritePolicy.FAIL_IF_EXISTS,
@@ -83,7 +80,11 @@ public sealed class FileTools
         {
             if(!NativeFileWriter.TryInlineSteps(request,out var steps,out var error))
                 return new(error,operation_id,execution_context,Stage:"VALIDATE",
-                    ObservedAt:DateTimeOffset.UtcNow);
+                    ObservedAt:DateTimeOffset.UtcNow,
+                    ArgumentError:error==FileWriteCode.INVALID_ARGUMENT
+                        ?NativeFileWriter.ArgumentError(request,inline:true) ??
+                            new ArgumentDiagnostic("action","INVALID_COMBINATION","WRITE_ATOMIC")
+                        :null);
             FileWriteReply? result=null;
             foreach(var step in steps)
             {
@@ -104,8 +105,11 @@ public sealed class FileTools
     {
         string operation_id=request.OperationId;
         var execution_context=request.ExecutionContext;
-        if(!NativeFileWriter.Valid(request))return new(FileWriteCode.INVALID_ARGUMENT,operation_id,execution_context,
-            Stage:"VALIDATE",ObservedAt:DateTimeOffset.UtcNow);
+        if(!NativeFileWriter.Valid(request))
+            return new(FileWriteCode.INVALID_ARGUMENT,operation_id,execution_context,
+            Stage:"VALIDATE",ObservedAt:DateTimeOffset.UtcNow,
+            ArgumentError:NativeFileWriter.ArgumentError(request) ??
+                new ArgumentDiagnostic("action","INVALID_COMBINATION"));
         if(execution_context==CommandContext.SYSTEM)
         {
             var response=await AdminTools.Call(new(AdminOperation.FileWrite,FileWrite:request),cancellationToken);
