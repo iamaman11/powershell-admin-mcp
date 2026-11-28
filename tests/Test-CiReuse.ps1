@@ -13,8 +13,13 @@ $run=[pscustomobject]@{id=123;event='pull_request';head_sha=$head;head_branch='c
     pull_requests=@([pscustomobject]@{number=12})}
 $merge=[pscustomobject]@{tree=[pscustomobject]@{sha=$tree};parents=@(
     [pscustomobject]@{sha='e'*40},[pscustomobject]@{sha=$head})}
+$headGit=[pscustomobject]@{sha=$head;tree=[pscustomobject]@{sha=$tree}}
+Assert-PrHeadTree $headGit $head $tree
+Check (Reject {Assert-PrHeadTree $headGit $head ('f'*40)} 'REUSE_PR_HEAD_TREE_MISMATCH') 'reuse.head_tree_is_independent_anchor'
 Assert-PrBuildIdentity $pr $run $merge $main $head $tree 12 123
 Check $true 'reuse.proven_same_tree_and_successful_pr'
+Assert-PrBuildIdentity $pr $run $null $main $head $tree 12 123
+Check $true 'reuse.deleted_merge_ref_safe_only_with_head_tree_anchor'
 Check (Reject {Assert-PrBuildIdentity $pr $run $merge $main $head ('f'*40) 12 123} 'REUSE_SOURCE_TREE_MISMATCH') 'reuse.changed_main_tree_denied'
 $merge.parents[1].sha='f'*40
 Check (Reject {Assert-PrBuildIdentity $pr $run $merge $main $head $tree 12 123} 'REUSE_SOURCE_TREE_MISMATCH') 'reuse.tested_merge_must_contain_pr_head'

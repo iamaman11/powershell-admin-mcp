@@ -20,10 +20,19 @@ function Assert-PrBuildIdentity($pr,$run,$merge,[string]$main,[string]$head,[str
         @($run.pull_requests|Where-Object number -eq $number).Count -eq 0)){
         throw 'REUSE_PR_PROVENANCE_INVALID'
     }
-    # The PR workflow checks out refs/pull/N/merge. Its ZIP records that
-    # synthetic merge SHA, whereas workflow_run.head_sha records the PR head.
-    if($merge.tree.sha -cne $tree -or @($merge.parents).Count -ne 2 -or
-       $merge.parents[1].sha -cne $head){throw 'REUSE_SOURCE_TREE_MISMATCH'}
+    # refs/pull/N/merge disappears after merging. If GitHub still retains
+    # that synthetic commit, prove the second parent and exact tested tree.
+    # Otherwise the caller must prove that PR HEAD's own tree equals main's
+    # tree AND that this same tree is embedded in the verified PR executable.
+    if($null -ne $merge -and ($merge.tree.sha -cne $tree -or
+        @($merge.parents).Count -ne 2 -or $merge.parents[1].sha -cne $head)){
+        throw 'REUSE_SOURCE_TREE_MISMATCH'
+    }
+}
+function Assert-PrHeadTree($commit,[string]$head,[string]$tree){
+    if($commit.sha -cne $head -or $commit.tree.sha -cne $tree){
+        throw 'REUSE_PR_HEAD_TREE_MISMATCH'
+    }
 }
 function Assert-PrArtifact($artifacts,[long]$id,[string]$head){
     $matching=@($artifacts|Where-Object {$_ -and $_.name -ceq 'WindowsAdminMCP-offline-package' -and
@@ -167,7 +176,11 @@ try{
     if((Get-Item -LiteralPath $receiptPath).Length -gt 4096){throw 'REUSE_RECEIPT_TOO_LARGE'}
     $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
     Assert-PrReceipt $receipt $receipt.commit $RunId
-    $merge=Get-GithubJson "repos/$env:GITHUB_REPOSITORY/git/commits/$($receipt.commit)"
+    $headGit=Get-GithubJson "repos/$env:GITHUB_REPOSITORY/git/commits/$PrHead"
+    Assert-PrHeadTree $headGit $PrHead $tree
+    $merge=$null
+    try{$merge=Get-GithubJson "repos/$env:GITHUB_REPOSITORY/git/commits/$($receipt.commit)"}
+    catch{Write-Host 'REUSE_SYNTHETIC_MERGE_NOT_RETAINED; verified PR HEAD tree required instead'}
     Assert-PrBuildIdentity $pr $run $merge $MainCommit $PrHead $tree $PrNumber $RunId
     if((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -cne $receipt.sha256){throw 'REUSE_PACKAGE_SHA256_MISMATCH'}
     $validated=& (Join-Path $PSScriptRoot 'Install-Native.ps1') -Action Verify -PackagePath $package -ExpectedSha256 $receipt.sha256|ConvertFrom-Json
