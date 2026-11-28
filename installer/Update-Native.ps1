@@ -15,6 +15,39 @@ function Select-UpdateRun($runs,[string]$commit){
     if($matching.Count -eq 0){throw 'UPDATE_MAIN_CI_NOT_ACCEPTED'}
     return $matching[0].id
 }
+function Get-GhReadFailureCategory([string]$message){
+    # Never persist raw CLI errors: proxy/credential diagnostics may contain secrets.
+    if($message -match '(?i)\bHTTP\s*(401|403|404|407|408|429|5[0-9][0-9])\b'){
+        return ('HTTP_'+$Matches[1])
+    }
+    if($message -match '(?i)certificate|x509|tls handshake'){return 'TLS'}
+    if($message -match '(?i)timeout|timed out|connection reset|connection refused|temporary failure|no such host|lookup .* failed'){
+        return 'NETWORK'
+    }
+    if($message -match '(?i)authentication|not logged in|credentials'){return 'AUTH'}
+    return 'UNKNOWN'
+}
+function Invoke-GhJson([string]$endpoint){
+    $PSNativeCommandUseErrorActionPreference=$false
+    if(-not(Get-Command gh -ErrorAction SilentlyContinue)){throw 'UPDATE_GITHUB_CLI_UNAVAILABLE'}
+    for($attempt=1;$attempt -le 4;$attempt++){
+        $raw=@(& gh api --hostname github.com $endpoint 2>&1)
+        $exitCode=$LASTEXITCODE
+        if($exitCode -eq 0){
+            if(-not $raw){throw 'UPDATE_GITHUB_RESPONSE_INVALID'}
+            try{return ($raw|ConvertFrom-Json -ErrorAction Stop)}
+            catch{throw 'UPDATE_GITHUB_RESPONSE_INVALID'}
+        }
+        $category=Get-GhReadFailureCategory ($raw|Out-String)
+        # Authentication, authorization, identity and TLS errors need operator
+        # intervention; retry only failures that could be temporary.
+        if($category -in @('HTTP_401','HTTP_403','HTTP_404','HTTP_407','TLS','AUTH') -or $attempt -eq 4){
+            throw "UPDATE_GITHUB_READ_FAILED category=$category attempt=$attempt exit=$exitCode"
+        }
+        Write-Warning "UPDATE_GITHUB_READ_RETRY category=$category attempt=$attempt"
+        Start-Sleep -Seconds ([math]::Pow(2,$attempt-1))
+    }
+}
 function Read-UpdateReceipt([string]$path,[string]$commit,[string]$runId){
     if((Get-Item -LiteralPath $path).Length -gt 4096){throw 'UPDATE_RECEIPT_SIZE'}
     $r=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json -AsHashtable
@@ -491,12 +524,6 @@ function Stop-LocalStdioClients {
     return [pscustomobject]@{clients=$closed;launchers=$launchers}
 }
 function Read-Manifest {Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw|ConvertFrom-Json}
-function Invoke-GhJson([string]$endpoint){
-    $PSNativeCommandUseErrorActionPreference=$false
-    $raw=& gh api --hostname github.com $endpoint
-    if($LASTEXITCODE -ne 0){throw 'UPDATE_GITHUB_READ_FAILED'}
-    return ($raw|ConvertFrom-Json)
-}
 try{
     Write-OperatorStage 'RUNNING'
     $installed=Read-Manifest
