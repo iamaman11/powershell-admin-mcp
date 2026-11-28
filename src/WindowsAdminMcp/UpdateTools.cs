@@ -84,7 +84,7 @@ internal sealed record UpdateTaskWire(
 public sealed class UpdateTools
 {
     [McpServerTool(Name = "powershell_update", UseStructuredContent = true),
-     Description("Verified update/status/cleanup. Exact plan and commit for cleanup; rollback retained.")]
+     Description("Verified update/status/cleanup. REQUEST requires exact main commit; rollback retained.")]
     public static async Task<UpdateToolResult> Update(UpdateToolAction action,
         bool remote_acceptance_confirmed = false, string? expected_commit = null,
         string? plan_sha256 = null,
@@ -162,6 +162,11 @@ public sealed class UpdateTools
         {
             start.ArgumentList.Add("-OperationId");
             start.ArgumentList.Add(operationId);
+        }
+        if (action == UpdateToolAction.REQUEST)
+        {
+            start.ArgumentList.Add("-ExpectedCommit");
+            start.ArgumentList.Add(expected_commit!);
         }
         if (action == UpdateToolAction.FORGET_LEGACY)
         {
@@ -271,8 +276,11 @@ public sealed class UpdateTools
         string? planSha256 = null) =>
         action switch
         {
-            UpdateToolAction.REQUEST or UpdateToolAction.STATUS or UpdateToolAction.PREVIEW_BACKUPS =>
+            UpdateToolAction.STATUS or UpdateToolAction.PREVIEW_BACKUPS =>
                 !confirmed && commit is null && planSha256 is null,
+            UpdateToolAction.REQUEST => !confirmed && planSha256 is null && commit is not null &&
+                System.Text.RegularExpressions.Regex.IsMatch(commit, "^[a-f0-9]{40}$",
+                    System.Text.RegularExpressions.RegexOptions.CultureInvariant),
             UpdateToolAction.ACCEPT => confirmed && commit is not null &&
                 planSha256 is null &&
                 System.Text.RegularExpressions.Regex.IsMatch(commit, "^[a-f0-9]{40}$",

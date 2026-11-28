@@ -30,8 +30,8 @@ function New-OperatorArguments([string]$script,[string]$mode,[string]$id,[string
         '-Action forget -ExpectedCommit '+$commit
     }elseif($mode -ceq 'prune' -and $commit -cmatch '^[a-f0-9]{40}$' -and $plan -cmatch '^[a-f0-9]{64}$'){
         '-Action prune -ExpectedCommit '+$commit+' -ExpectedPlanSha256 '+$plan
-    }elseif($mode -ceq 'update' -and -not $commit){
-        '-Action update'
+    }elseif($mode -ceq 'update' -and $commit -cmatch '^[a-f0-9]{40}$'){
+        '-Action update -ExpectedCommit '+$commit
     }else{throw 'UPDATE_UNKNOWN_OPERATOR_MODE'}
     return '-NoProfile -NonInteractive -File "'+$script+'" '+$verb+' -ScheduledOperator -OperationId '+$id
 }
@@ -48,10 +48,10 @@ function Test-OperatorDefinition($task,[string]$account,[string]$executable,[str
     if(-not $match.Success){return $false}
     $mode=$match.Groups[1].Value
     if(($mode -ceq 'accept') -ne $match.Groups[2].Success -or
-        ($mode -ceq 'forget') -ne $match.Groups[3].Success -or
+        ($mode -cin @('update','forget')) -ne $match.Groups[3].Success -or
         ($mode -ceq 'prune') -ne $match.Groups[4].Success -or
         ($mode -ceq 'prune') -ne $match.Groups[5].Success){return $false}
-    $commit=if($mode -ceq 'accept'){$match.Groups[2].Value}elseif($mode -ceq 'forget'){$match.Groups[3].Value}else{$match.Groups[4].Value}
+    $commit=if($mode -ceq 'accept'){$match.Groups[2].Value}elseif($mode -cin @('update','forget')){$match.Groups[3].Value}else{$match.Groups[4].Value}
     return $a.Arguments -ceq (New-OperatorArguments $script $mode $match.Groups[6].Value $commit $match.Groups[5].Value)
 }
 function Get-OperatorReceipt {
@@ -93,8 +93,8 @@ if($Action -eq 'Start'){
         if($RemoteAcceptanceConfirmed -or -not $ExpectedCommit -or -not $ExpectedPlanSha256){
             throw 'UPDATE_BACKUP_CLEANUP_ARGUMENTS_REQUIRED'
         }
-    }elseif($RemoteAcceptanceConfirmed -or $ExpectedCommit -or $ExpectedPlanSha256){
-        throw 'UPDATE_UNEXPECTED_ACCEPT_ARGUMENTS'
+    }elseif($RemoteAcceptanceConfirmed -or -not $ExpectedCommit -or $ExpectedPlanSha256){
+        throw 'UPDATE_EXPECTED_COMMIT_REQUIRED'
     }
     if(-not(Test-Path -LiteralPath $updater -PathType Leaf) -or
        -not(Test-Path -LiteralPath $pwsh -PathType Leaf)){throw 'UPDATE_INSTALLED_HELPER_MISSING'}

@@ -938,13 +938,16 @@ using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
 }
 Check(AdminTools.ExecWaitBudget(120)==TimeSpan.FromSeconds(90) && AdminTools.ExecWaitBudget(85)==TimeSpan.FromSeconds(90) &&
     AdminTools.ExecWaitBudget(10)==TimeSpan.FromSeconds(15), "transport.exec_wait_budget");
-Check(UpdateTools.ValidArguments(UpdateToolAction.REQUEST, false, null) &&
+Check(UpdateTools.ValidArguments(UpdateToolAction.REQUEST, false, new string('a',40)) &&
+    !UpdateTools.ValidArguments(UpdateToolAction.REQUEST, false, null) &&
+    !UpdateTools.ValidArguments(UpdateToolAction.REQUEST, false, new string('a',39)) &&
+    !UpdateTools.ValidArguments(UpdateToolAction.REQUEST, false, new string('A',40)) &&
     UpdateTools.ValidArguments(UpdateToolAction.STATUS, false, null) &&
     UpdateTools.ValidArguments(UpdateToolAction.ACCEPT, true, new string('a', 40)) &&
     !UpdateTools.ValidArguments(UpdateToolAction.ACCEPT, false, new string('a', 40)) &&
     !UpdateTools.ValidArguments(UpdateToolAction.ACCEPT, true, null) &&
     !UpdateTools.ValidArguments(UpdateToolAction.ACCEPT, true, new string('z', 40)) &&
-    !UpdateTools.ValidArguments(UpdateToolAction.REQUEST, true, null) &&
+    !UpdateTools.ValidArguments(UpdateToolAction.REQUEST, true, new string('a',40)) &&
     !UpdateTools.ValidArguments(UpdateToolAction.STATUS, false, new string('a', 40)),
     "update.explicit_accept_confirmation_and_exact_sha");
 Check(UpdateTools.ValidArguments(UpdateToolAction.FORGET_LEGACY,false,new string('a',40)) &&
