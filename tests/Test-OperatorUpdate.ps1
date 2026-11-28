@@ -5,6 +5,34 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../installer/Bootstrap-PinnedUpdate.ps1') -Action Start -ExpectedCommit ('a'*40) -OperationId ('b'*32)
 function Check($ok,$name){if(-not $ok){throw "FAIL $name"};Write-Host "PASS $name"}
 function Reject([scriptblock]$body,[string]$prefix){try{& $body;return $false}catch{return $_.Exception.Message.StartsWith($prefix,[StringComparison]::Ordinal)}}
+Check ((Get-GhReadFailureCategory 'gh: internal error (HTTP 503)') -ceq 'HTTP_503') 'operator.github_retry_classifies_transient_http'
+Check ((Get-GhReadFailureCategory 'gh: Resource not accessible (HTTP 403)') -ceq 'HTTP_403') 'operator.github_retry_classifies_denied_http'
+Check ((Get-GhReadFailureCategory 'gh: token=do-not-log') -ceq 'UNKNOWN') 'operator.github_failure_does_not_echo_raw_secret'
+$script:mockGhCalls=0;$script:mockGhMode='TRANSIENT'
+function gh {
+    $script:mockGhCalls++
+    if($script:mockGhMode -eq 'TRANSIENT' -and $script:mockGhCalls -ge 3){
+        $global:LASTEXITCODE=0
+        '{"sha":"'+('a'*40)+'"}'
+    }elseif($script:mockGhMode -eq 'BAD_JSON'){
+        $global:LASTEXITCODE=0
+        'not-json'
+    }else{
+        $global:LASTEXITCODE=1
+        if($script:mockGhMode -eq 'DENIED'){'gh: Resource not accessible (HTTP 403)'}
+        else{'gh: Service unavailable (HTTP 503)'}
+    }
+}
+try {
+    $response=Invoke-GhJson 'repos/test/commits/main'
+    Check ($script:mockGhCalls -eq 3 -and $response.sha -ceq ('a'*40)) 'operator.github_transient_read_retries_and_recovers'
+    $script:mockGhMode='DENIED';$script:mockGhCalls=0
+    Check ((Reject {Invoke-GhJson 'repos/test/commits/main'} 'UPDATE_GITHUB_READ_FAILED category=HTTP_403 attempt=1') -and
+        $script:mockGhCalls -eq 1) 'operator.github_denied_read_fails_without_retry'
+    $script:mockGhMode='BAD_JSON';$script:mockGhCalls=0
+    Check ((Reject {Invoke-GhJson 'repos/test/commits/main'} 'UPDATE_GITHUB_RESPONSE_INVALID') -and
+        $script:mockGhCalls -eq 1) 'operator.github_success_requires_valid_json'
+}finally{Remove-Item Function:gh -ErrorAction SilentlyContinue}
 $identity=[pscustomobject]@{commit=('a'*40);source_tree=('b'*40)}
 Check (Test-UpdateBuildIdentity $identity ('0.8.1-dev+'+('b'*40))) 'operator.tree_identity_for_reused_binary'
 Check (-not(Test-UpdateBuildIdentity $identity ('0.8.1-dev+'+('a'*40)))) 'operator.manifest_commit_cannot_replace_tree_identity'
