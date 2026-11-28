@@ -57,6 +57,11 @@ try {
     $kindSchema=$tcp[0].outputSchema|ConvertTo-Json -Depth 30 -Compress
     Assert ($kindSchema.Contains('TCP_CONNECTIONS',[StringComparison]::Ordinal)) 'tcp_schema.output_discriminator_is_tcp_only'
     $chrome=@($list.tools|Where-Object {$_.name -eq 'windows.chrome_tab'})
+    $chromeConnection=@($list.tools|Where-Object {$_.name -eq 'windows.chrome_connection'})
+    Assert ($chromeConnection.Count -eq 1 -and
+        ($chromeConnection[0].outputSchema.properties.failure_reason|ConvertTo-Json -Compress).Contains(
+            'ACTIVATION_NOT_REQUESTED',[StringComparison]::Ordinal)) `
+        'chrome_schema.distinguishes_activation_not_requested_from_foreground_denied'
     $invoke=@($list.tools|Where-Object {$_.name -eq 'windows.invoke_element'})
     $inspect=@($list.tools|Where-Object {$_.name -eq 'windows.inspect_window'})
     Assert ($chrome.Count -eq 1 -and $invoke.Count -eq 1 -and $inspect.Count -eq 1 -and

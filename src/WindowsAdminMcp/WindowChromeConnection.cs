@@ -55,7 +55,8 @@ internal static partial class WindowChromeCdp
             ChromeConnectionState.CONSENT_PENDING => ChromeConnectionNextAction.ALLOW_CHROME_PROMPT,
             ChromeConnectionState.CONSENT_WINDOW_UNAVAILABLE =>
                 ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT,
-            _ when reason is ChromeConnectionFailureReason.FOREGROUND_DENIED or
+            _ when reason is ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED or
+                ChromeConnectionFailureReason.FOREGROUND_DENIED or
                 ChromeConnectionFailureReason.WINDOW_MINIMIZED or
                 ChromeConnectionFailureReason.WINDOW_HIDDEN =>
                 ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT,
@@ -78,6 +79,13 @@ internal static partial class WindowChromeCdp
     private static bool ConsentWindowReady(IntPtr hwnd) =>
         hwnd != IntPtr.Zero && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
         GetForegroundWindow() == hwnd;
+
+    // No foreground request is fundamentally different from an attempted
+    // SetForegroundWindow rejected by Windows. Never imply an OS denial when
+    // the caller explicitly selected background-only consent preparation.
+    internal static ChromeConnectionFailureReason ConsentForegroundFailure(bool activationRequested) =>
+        activationRequested ? ChromeConnectionFailureReason.FOREGROUND_DENIED :
+            ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED;
 
     // The parent broker must answer STATUS even before a CDP child exists.
     // A full HWND/PID/start/session resolution is required for its consent hint.
@@ -155,7 +163,7 @@ internal static partial class WindowChromeCdp
     private static bool PrepareConsentWindow(IntPtr hwnd, bool allowActivation,
         out ChromeConnectionFailureReason failure)
     {
-        failure = ChromeConnectionFailureReason.FOREGROUND_DENIED;
+        failure = ConsentForegroundFailure(allowActivation);
         if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd))
         {
             failure = ChromeConnectionFailureReason.WINDOW_HIDDEN;
