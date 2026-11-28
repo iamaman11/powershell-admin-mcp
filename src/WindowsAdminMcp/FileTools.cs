@@ -83,7 +83,11 @@ public sealed class FileTools
         {
             if(!NativeFileWriter.TryInlineSteps(request,out var steps,out var error))
                 return new(error,operation_id,execution_context,Stage:"VALIDATE",
-                    ObservedAt:DateTimeOffset.UtcNow);
+                    ObservedAt:DateTimeOffset.UtcNow,
+                    ArgumentError:error==FileWriteCode.INVALID_ARGUMENT
+                        ?NativeFileWriter.ArgumentError(request,inline:true) ??
+                            new ArgumentDiagnostic("action","INVALID_COMBINATION","WRITE_ATOMIC")
+                        :null);
             FileWriteReply? result=null;
             foreach(var step in steps)
             {
@@ -104,8 +108,11 @@ public sealed class FileTools
     {
         string operation_id=request.OperationId;
         var execution_context=request.ExecutionContext;
-        if(!NativeFileWriter.Valid(request))return new(FileWriteCode.INVALID_ARGUMENT,operation_id,execution_context,
-            Stage:"VALIDATE",ObservedAt:DateTimeOffset.UtcNow);
+        if(!NativeFileWriter.Valid(request))
+            return new(FileWriteCode.INVALID_ARGUMENT,operation_id,execution_context,
+            Stage:"VALIDATE",ObservedAt:DateTimeOffset.UtcNow,
+            ArgumentError:NativeFileWriter.ArgumentError(request) ??
+                new ArgumentDiagnostic("action","INVALID_COMBINATION"));
         if(execution_context==CommandContext.SYSTEM)
         {
             var response=await AdminTools.Call(new(AdminOperation.FileWrite,FileWrite:request),cancellationToken);

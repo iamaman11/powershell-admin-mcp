@@ -358,12 +358,20 @@ internal static partial class WindowChromeCdp
             if (!string.Equals(ElementDigest(request.WindowId, selected.Id, target.BackendId,
                 loader, selected.Url, role, name), target.Digest, StringComparison.OrdinalIgnoreCase))
                 return Rejected(WindowActionCode.STALE_ELEMENT);
-            if (request.ExpectedName is not null)
+            // A CDP ACK is not a native launch. Capture the independent
+            // process/window baseline before even a potentially effectful
+            // DOM scroll, then require a *new* PID+start-time / window identity.
+            // PROCESS_STARTED and WINDOW_CREATED mean a transition, so an
+            // already running process/window does not satisfy them.
+            WindowEffectBaseline nativeBaseline = WindowEffectObserver.Capture(request);
+            bool nativeTransition = request.ExpectedKind is
+                WindowExpectedKind.PROCESS_STARTED or WindowExpectedKind.WINDOW_CREATED;
+            if (request.ExpectedName is not null && !nativeTransition)
             {
                 bool before = request.ExpectedKind is WindowExpectedKind.UIA_ELEMENT or
                     WindowExpectedKind.UIA_VALUE or WindowExpectedKind.UIA_ENABLED
                     ? ExpectedAxState(ax, request)
-                    : WindowAction.ExternalStatePresent(request.ExpectedKind, request.ExpectedName);
+                    : WindowEffectObserver.Check(request, nativeBaseline);
                 if (before == (request.ExpectedChange == WindowExpectedChange.APPEARS) &&
                     (request.ExpectedEnabledName is null ||
                      HasAxEnabled(ax, request.ExpectedEnabledName, request.ExpectedEnabled)))
@@ -463,8 +471,7 @@ internal static partial class WindowChromeCdp
                         bool currentExpected = request.ExpectedKind is WindowExpectedKind.UIA_ELEMENT or
                             WindowExpectedKind.UIA_VALUE or WindowExpectedKind.UIA_ENABLED
                             ? ExpectedAxState(latestAx, request)
-                            : WindowAction.ExternalStatePresent(request.ExpectedKind,
-                                request.ExpectedName);
+                            : WindowEffectObserver.Check(request, nativeBaseline);
                         if (currentExpected == (request.ExpectedChange == WindowExpectedChange.APPEARS) &&
                             (request.ExpectedEnabledName is null || HasAxEnabled(latestAx,
                                 request.ExpectedEnabledName, request.ExpectedEnabled)))
@@ -611,7 +618,7 @@ internal static partial class WindowChromeCdp
                         ? (request.ExpectedKind is WindowExpectedKind.UIA_ELEMENT or
                             WindowExpectedKind.UIA_VALUE or WindowExpectedKind.UIA_ENABLED
                             ? ExpectedAxState(latestAx, request)
-                            : WindowAction.ExternalStatePresent(request.ExpectedKind, request.ExpectedName)) ==
+                            : WindowEffectObserver.Check(request, nativeBaseline)) ==
                             (request.ExpectedChange == WindowExpectedChange.APPEARS)
                         : (request.Action is WindowActionKind.TYPE_TEXT or WindowActionKind.SET_VALUE)
                             ? await ReadTextValue(cdp, sessionId, target.BackendId, request.Value!)

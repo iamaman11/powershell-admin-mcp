@@ -41,6 +41,97 @@ internal static class NativeFileWriter
                 r.ChunkSha256 is null && r.OverwritePolicy==FileOverwritePolicy.FAIL_IF_EXISTS
         });
 
+    // Report the first precise input defect without inspecting or changing the
+    // target file. Valid() remains the authoritative protocol check; this is
+    // only used after a proven validation refusal (or by WRITE_ATOMIC's facade).
+    internal static ArgumentDiagnostic? ArgumentError(FileWriteRequest r, bool inline = false)
+    {
+        static ArgumentDiagnostic Bad(string field, string reason, string? allowed = null) =>
+            new(field, reason, allowed);
+        ArgumentDiagnostic Extra(string field) =>
+            Bad(field, "NOT_ALLOWED_FOR_ACTION", $"action={r.Action}");
+
+        if (string.IsNullOrWhiteSpace(r.Path) || r.Path.Length > 32767 || r.Path.Contains('\0') ||
+            !Path.IsPathFullyQualified(r.Path))
+            return Bad("path", "ABSOLUTE_PATH_REQUIRED", "fully qualified Windows path (1..32767 characters)");
+        if (!Guid.TryParseExact(r.OperationId, "N", out _))
+            return Bad("operation_id", "GUID_N_REQUIRED", "32 hexadecimal characters, no separators");
+        if (r.ExecutionContext is not (CommandContext.USER or CommandContext.SYSTEM))
+            return Bad("execution_context", "UNSUPPORTED_VALUE", "USER | SYSTEM");
+        if (!Enum.IsDefined(r.Action))
+            return Bad("action", "UNSUPPORTED_VALUE", "BEGIN | APPEND | COMMIT | ABORT | STATUS | WRITE_ATOMIC");
+        if (!Enum.IsDefined(r.OverwritePolicy))
+            return Bad("overwrite_policy", "UNSUPPORTED_VALUE", "FAIL_IF_EXISTS | REPLACE_IF_MATCH");
+
+        if (r.Action is FileWriteAction.BEGIN or FileWriteAction.WRITE_ATOMIC)
+        {
+            if (r.Action == FileWriteAction.WRITE_ATOMIC && !inline)
+                return Bad("action", "INLINE_ACTION_REQUIRES_FACADE", "windows.file_write WRITE_ATOMIC");
+            if (r.Action == FileWriteAction.BEGIN)
+            {
+                if (r.ExpectedBytes is not >= 0 or > MaxUploadBytes)
+                    return Bad("expected_bytes", "REQUIRED_RANGE", $"0..{MaxUploadBytes}");
+                if (!Digest(r.ExpectedSha256))
+                    return Bad("expected_sha256", "SHA256_HEX_REQUIRED", "64 hexadecimal characters");
+                if (r.DataBase64 is not null) return Extra("data_base64");
+            }
+            else
+            {
+                if (r.DataBase64 is null || r.DataBase64.Length > ((MaxInlineBytes + 2) / 3) * 4)
+                    return Bad("data_base64", "REQUIRED_INLINE_BASE64", $"base64 encoding of at most {MaxInlineBytes} bytes");
+                byte[] bytes;
+                try { bytes = Convert.FromBase64String(r.DataBase64); }
+                catch (FormatException) { return Bad("data_base64", "MALFORMED_BASE64", "valid base64 string"); }
+                if (bytes.Length > MaxInlineBytes)
+                    return Bad("data_base64", "INLINE_LIMIT_EXCEEDED", $"at most {MaxInlineBytes} decoded bytes");
+                if (r.ExpectedBytes is { } size && size != bytes.LongLength)
+                    return Bad("expected_bytes", "DECODED_LENGTH_MISMATCH", $"{bytes.LongLength}");
+                if (r.ExpectedSha256 is not null && !Digest(r.ExpectedSha256))
+                    return Bad("expected_sha256", "SHA256_HEX_REQUIRED", "64 hexadecimal characters");
+            }
+            if (r.Offset is not null) return Extra("offset");
+            if (r.ChunkSha256 is not null) return Extra("chunk_sha256");
+            if (r.OverwritePolicy == FileOverwritePolicy.FAIL_IF_EXISTS)
+            {
+                if (r.ExpectedVersion is not null) return Extra("expected_version");
+                if (r.OriginalSha256 is not null) return Extra("original_sha256");
+            }
+            else
+            {
+                if (r.ExpectedVersion is not { Length: >= 1 and <= 128 })
+                    return Bad("expected_version", "REQUIRED_FOR_CAS", "version from STAT (1..128 characters)");
+                if (!Digest(r.OriginalSha256))
+                    return Bad("original_sha256", "REQUIRED_FOR_CAS", "64 hexadecimal characters from STAT");
+            }
+            return null;
+        }
+        if (r.ExpectedBytes is not null) return Extra("expected_bytes");
+        if (r.ExpectedSha256 is not null) return Extra("expected_sha256");
+        if (r.ExpectedVersion is not null) return Extra("expected_version");
+        if (r.OriginalSha256 is not null) return Extra("original_sha256");
+        if (r.OverwritePolicy != FileOverwritePolicy.FAIL_IF_EXISTS)
+            return Bad("overwrite_policy", "NOT_ALLOWED_FOR_ACTION", "FAIL_IF_EXISTS");
+        if (r.Action == FileWriteAction.APPEND)
+        {
+            if (r.Offset is not >= 0 or > MaxUploadBytes)
+                return Bad("offset", "REQUIRED_RANGE", $"0..{MaxUploadBytes}");
+            if (r.DataBase64 is not { Length: >= 4 and <= 349528 })
+                return Bad("data_base64", "REQUIRED_CHUNK_BASE64", $"base64 of 1..{MaxChunkBytes} bytes");
+            byte[] decoded;
+            try { decoded = Convert.FromBase64String(r.DataBase64); }
+            catch (FormatException) { return Bad("data_base64", "MALFORMED_BASE64", "valid base64 string"); }
+            if (decoded.Length is < 1 or > MaxChunkBytes)
+                return Bad("data_base64", "CHUNK_LENGTH_INVALID", $"1..{MaxChunkBytes} decoded bytes");
+            if (!Digest(r.ChunkSha256))
+                return Bad("chunk_sha256", "SHA256_HEX_REQUIRED", "64 hexadecimal characters");
+            return null;
+        }
+        if (r.Offset is not null) return Extra("offset");
+        if (r.DataBase64 is not null) return Extra("data_base64");
+        if (r.ChunkSha256 is not null) return Extra("chunk_sha256");
+        return null;
+    }
+
     // A convenience action, not a second writer. Every actual effect passes
     // through the existing durable owner/sidecar and can be recovered by STATUS.
     // Validation and hashing complete before BEGIN creates a receipt or file.
@@ -137,12 +228,15 @@ internal static class NativeFileWriter
         bool sidecarMayHaveChanged=false;
         void Persist(string path,Journal value)
         {sidecarMayHaveChanged=true;Save(path,value);}
-        FileWriteReply Reply(FileWriteCode status,Journal? state=null,string? stage=null,int? native=null)=>
+        FileWriteReply Reply(FileWriteCode status,Journal? state=null,string? stage=null,int? native=null,
+            ArgumentDiagnostic? argumentError=null)=>
             new(status,request.OperationId,request.ExecutionContext,state?.Received,state?.Length,
                 state?.Sha256,status==FileWriteCode.COMMITTED?WindowEffectState.EFFECT_VERIFIED:
                 status==FileWriteCode.EFFECT_UNKNOWN?WindowEffectState.EFFECT_UNKNOWN:WindowEffectState.NO_EFFECT,
-                stage,DateTimeOffset.UtcNow,native);
-        if(!Valid(request))return Reply(FileWriteCode.INVALID_ARGUMENT,stage:"VALIDATE");
+                stage,DateTimeOffset.UtcNow,native,argumentError);
+        if(!Valid(request))
+            return Reply(FileWriteCode.INVALID_ARGUMENT,stage:"VALIDATE",
+                argumentError:ArgumentError(request) ?? new("action","INVALID_COMBINATION"));
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -255,11 +349,17 @@ internal static class NativeFileWriter
                     if(saved.State=="COMMITTING")return Reply(FileWriteCode.EFFECT_UNKNOWN,saved,stage:"VERIFY");
                     byte[] bytes;
                     try {bytes=Convert.FromBase64String(request.DataBase64!);}
-                    catch(FormatException){return Reply(FileWriteCode.INVALID_ARGUMENT,saved,stage:"VALIDATE");}
-                    if(bytes.Length is <1 or >MaxChunkBytes ||
-                        !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),request.ChunkSha256,StringComparison.OrdinalIgnoreCase) ||
-                        request.Offset!.Value>saved.Length-bytes.Length)
-                        return Reply(FileWriteCode.INVALID_ARGUMENT,saved,stage:"VALIDATE");
+                    catch(FormatException){return Reply(FileWriteCode.INVALID_ARGUMENT,saved,stage:"VALIDATE",
+                        argumentError:new("data_base64","MALFORMED_BASE64","valid base64 string"));}
+                    if(bytes.Length is <1 or >MaxChunkBytes)
+                        return Reply(FileWriteCode.INVALID_ARGUMENT,saved,stage:"VALIDATE",
+                            argumentError:new("data_base64","CHUNK_LENGTH_INVALID",$"1..{MaxChunkBytes} decoded bytes"));
+                    if(!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),request.ChunkSha256,StringComparison.OrdinalIgnoreCase))
+                        return Reply(FileWriteCode.INVALID_ARGUMENT,saved,stage:"VALIDATE",
+                            argumentError:new("chunk_sha256","DECODED_HASH_MISMATCH","SHA-256 of data_base64"));
+                    if(request.Offset!.Value>saved.Length-bytes.Length)
+                        return Reply(FileWriteCode.INVALID_ARGUMENT,saved,stage:"VALIDATE",
+                            argumentError:new("offset","CHUNK_EXCEEDS_DECLARED_LENGTH",$"offset+bytes <= {saved.Length}"));
                     using var stage=new FileStream(paths.Stage,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
                     if(request.Offset==saved.LastOffset &&
                         string.Equals(request.ChunkSha256,saved.LastChunkHash,StringComparison.OrdinalIgnoreCase) &&

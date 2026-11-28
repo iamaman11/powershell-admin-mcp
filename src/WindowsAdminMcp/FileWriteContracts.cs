@@ -25,7 +25,9 @@ public sealed record FileWriteReply(
     [property:JsonPropertyName("effect_state")] WindowEffectState EffectState=WindowEffectState.NO_EFFECT,
     [property:JsonPropertyName("stage")] string? Stage=null,
     [property:JsonPropertyName("observed_at")] DateTimeOffset? ObservedAt=null,
-    [property:JsonPropertyName("native_error")] int? NativeError=null)
+    [property:JsonPropertyName("native_error")] int? NativeError=null,
+    [property:JsonPropertyName("argument_error"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+        ArgumentDiagnostic? ArgumentError=null)
 {
     [JsonPropertyName("safe_to_retry")]
     public bool SafeToRetry=>EffectState==WindowEffectState.NO_EFFECT &&

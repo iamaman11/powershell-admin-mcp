@@ -32,7 +32,7 @@ public enum WindowEffectState { NO_EFFECT, EFFECT_VERIFIED, EFFECT_UNKNOWN }
 public enum WindowEffectEvidence
 {
     NOT_DISPATCHED, PROVIDER_ACK_ONLY, POSTCONDITION_NOT_OBSERVED,
-    POSTCONDITION_VERIFIED, DISPATCH_OUTCOME_UNKNOWN
+    POSTCONDITION_VERIFIED, DISPATCH_OUTCOME_UNKNOWN, PROVIDER_REJECTED
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<WindowNextStep>))]
@@ -153,7 +153,9 @@ public sealed record WindowActionResult(
     [property: JsonPropertyName("resolved_element_path"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
         string? ResolvedElementPath = null,
     [property: JsonPropertyName("selected_file_count"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        int? SelectedFileCount = null)
+        int? SelectedFileCount = null,
+    [property: JsonPropertyName("argument_error"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+        ArgumentDiagnostic? ArgumentError = null)
 {
     [JsonPropertyName("safe_to_retry")]
     public bool SafeToRetry => EffectState==WindowEffectState.NO_EFFECT &&
@@ -226,94 +228,198 @@ public sealed record WindowActionResult(
 // provider can still change focus on its own; report the observed result.
 internal static class WindowAction
 {
-    internal static bool Valid(WindowActionRequest request) => ValidCore(request, requireFresh: true);
+    internal static bool Valid(WindowActionRequest request) => ExplainInvalid(request, requireFresh: true) is null;
 
     internal static WindowActionCode InvalidCode(WindowActionRequest request) =>
-        ValidCore(request, requireFresh: false) ? WindowActionCode.STALE_ELEMENT :
+        ExplainInvalid(request, requireFresh: false) is null ? WindowActionCode.STALE_ELEMENT :
             WindowActionCode.INVALID_ARGUMENT;
 
-    private static bool ValidCore(WindowActionRequest request, bool requireFresh)
+    // Argument errors are diagnosed before audit/IPC/COM dispatch, without
+    // reflecting potentially sensitive input text, URL query or file paths.
+    internal static WindowActionResult InvalidResult(WindowActionRequest request)
     {
-        bool uiaRef = requireFresh ? WindowInspector.TryParseElementRef(request.ElementId, out _) :
-            WindowInspector.WellFormedElementRef(request.ElementId, out _);
-        bool tabRef = requireFresh ? WindowChromeCdp.ValidTabElementRef(request.ElementId) :
-            WindowChromeCdp.WellFormedTabElementRef(request.ElementId);
-        bool locator=request.LocatorAutomationId is not null || request.LocatorName is not null ||
-            request.LocatorRole is not null;
-        return
-        WindowCatalog.TryParseId(request.WindowId, out _) &&
-        WindowChromeCdp.ContextArgumentError(request.ExpectedProfile, request.ExpectedOrigin,
-            request.ExpectedUrl) is null &&
-        (!tabRef || request.ExpectedProfile is not null) &&
-        (tabRef ||
-            request.ExpectedOrigin is null && request.ExpectedUrl is null) &&
-        (uiaRef || tabRef || locator) &&
-        (request.BrowserWindowId is null || request.BrowserWindowId > 0 && tabRef &&
-            request.InputMode == WindowInputMode.CDP_ONLY &&
-            request.ExpectedProfile is not null &&
-            (request.ExpectedOrigin is not null || request.ExpectedUrl is not null)) &&
-        (!request.ResolveOnly || locator) &&
-        (locator ? request.ElementId=="locator" &&
-            request.LocatorAutomationId is null or {Length:>=1 and <=128} &&
-            request.LocatorName is null or {Length:>=1 and <=128} &&
-            (request.LocatorAutomationId is null || !string.IsNullOrWhiteSpace(request.LocatorAutomationId) &&
-                !request.LocatorAutomationId.Contains('\0')) &&
-            (request.LocatorName is null || !string.IsNullOrWhiteSpace(request.LocatorName) &&
-                !request.LocatorName.Contains('\0')) &&
-            (request.LocatorRole is null || Enum.IsDefined(request.LocatorRole.Value)) &&
-            request.ExpectedOrigin is null && request.ExpectedUrl is null :
-            request.LocatorAutomationId is null && request.LocatorName is null && request.LocatorRole is null) &&
-        (request.ElementPath is null || uiaRef &&
-         WindowInspector.TryParsePath(request.ElementPath, out _)) &&
-        Enum.IsDefined(request.Action) &&
-        Enum.IsDefined(request.InputMode) &&
-        (request.Action==WindowActionKind.SCROLL ? request.ScrollDirection is not null &&
-            Enum.IsDefined(request.ScrollDirection.Value) && request.ScrollUnits is >=1 and <=10 :
-            request.ScrollDirection is null && request.ScrollUnits==1) &&
-        (request.Action == WindowActionKind.DRAG ?
-            (tabRef && request.InputMode == WindowInputMode.CDP_ONLY &&
-                request.TargetX is null && request.TargetY is null &&
-                (requireFresh ? WindowChromeCdp.ValidTabElementRef(request.TargetElementId) :
-                    WindowChromeCdp.WellFormedTabElementRef(request.TargetElementId)) ||
-             request.TargetElementId is null && request.TargetX.HasValue && request.TargetY.HasValue &&
-                request.InputMode != WindowInputMode.CDP_ONLY) :
-            request.TargetX is null && request.TargetY is null && request.TargetElementId is null) &&
-        (request.Action == WindowActionKind.SET_FILES ?
-            tabRef && request.InputMode == WindowInputMode.CDP_ONLY &&
-            request.FilePaths is { Length: >= 1 and <= 16 } &&
-            request.FilePaths.All(p => p is { Length: >= 3 and <= 1024 } &&
-                !p.Contains('\0') && Path.IsPathFullyQualified(p)) :
-            request.FilePaths is null) &&
-        Enum.IsDefined(request.ExpectedKind) &&
-        request.ObservationTimeoutMs is >= 100 and <= 15000 &&
-        (request.ExpectedKind is not (WindowExpectedKind.WINDOW_CREATED or WindowExpectedKind.PROCESS_STARTED) ||
-            request.ExpectedName is not null && request.ExpectedChange == WindowExpectedChange.APPEARS) &&
-        (request.ExpectedKind == WindowExpectedKind.UIA_VALUE ?
-            request.ExpectedValue is { Length: <= 4096 } &&
-            !request.ExpectedValue.Contains('\0') && request.ExpectedName is not null :
-            request.ExpectedValue is null) &&
-        (request.ExpectedKind == WindowExpectedKind.UIA_ELEMENT || request.ExpectedName is not null) &&
-        (request.ExpectedName is null && request.ExpectedChange is null ||
-         request.ExpectedName is { Length: >= 1 and <= 128 } &&
-         !string.IsNullOrWhiteSpace(request.ExpectedName) &&
-         !request.ExpectedName.Contains('\0') &&
-         request.ExpectedChange is not null && Enum.IsDefined(request.ExpectedChange.Value)) &&
-        (request.ExpectedEnabledName is null ? request.ExpectedEnabled :
-            request.ExpectedEnabledName.Length is >= 1 and <= 128 &&
-            !string.IsNullOrWhiteSpace(request.ExpectedEnabledName) &&
-            !request.ExpectedEnabledName.Contains('\0')) &&
-        (request.Action == WindowActionKind.KEY_PRESS ?
-            (request.Key is not null && Enum.IsDefined(request.Key.Value) && request.VirtualKey is null ||
-             request.Key is null && request.VirtualKey is >= 1 and <= 254) :
-            request.Key is null && request.VirtualKey is null && !request.Ctrl && !request.Alt && !request.Shift && !request.Win) &&
-        (request.Action is WindowActionKind.SET_VALUE or WindowActionKind.TYPE_TEXT ?
-            request.Value is { Length: <= 4096 } && request.Value?.Contains('\0') == false :
-            request.Value is null);
+        var code = InvalidCode(request);
+        var issue = code == WindowActionCode.STALE_ELEMENT
+            ? Issue("element_id", "EXPIRED_ELEMENT_REFERENCE", next: "REFRESH_ELEMENT")
+            : ExplainInvalid(request, requireFresh: true) ??
+                Issue("request", "INCOMPATIBLE_ARGUMENT_COMBINATION");
+        return new(code, Detail: $"{issue.Field}: {issue.Reason}", ArgumentError: issue);
+    }
+
+    private static ArgumentDiagnostic Issue(string field, string reason,
+        string[]? allowed = null, string next = "FIX_ARGUMENTS") =>
+        new(field, reason, allowed is null ? null : string.Join(", ", allowed), next);
+
+    // This is the single source of truth for validating and explaining
+    // request arguments; the boolean admission check delegates to it.
+    private static ArgumentDiagnostic? ExplainInvalid(WindowActionRequest r, bool requireFresh)
+    {
+        if (!WindowCatalog.TryParseId(r.WindowId, out _))
+            return Issue("window_id", "MALFORMED_WINDOW_ID", next: "LIST_WINDOWS");
+        var contextError = WindowChromeCdp.ContextArgumentError(r.ExpectedProfile,
+            r.ExpectedOrigin, r.ExpectedUrl);
+        if (contextError is not null)
+        {
+            var separator = contextError.IndexOf(':');
+            return Issue(separator > 0 ? contextError[..separator] : "expected_origin",
+                "INVALID_CHROME_CONTEXT", ["absolute HTTP(S) origin/URL", "exact Chrome profile"]);
+        }
+        bool uia = requireFresh ? WindowInspector.TryParseElementRef(r.ElementId, out _) :
+            WindowInspector.WellFormedElementRef(r.ElementId, out _);
+        bool tab = requireFresh ? WindowChromeCdp.ValidTabElementRef(r.ElementId) :
+            WindowChromeCdp.WellFormedTabElementRef(r.ElementId);
+        bool locator = r.LocatorAutomationId is not null || r.LocatorName is not null ||
+            r.LocatorRole is not null;
+        if (tab && r.ExpectedProfile is null)
+            return Issue("expected_profile", "REQUIRED_FOR_CHROME_ELEMENT");
+        if (!tab && (r.ExpectedOrigin is not null || r.ExpectedUrl is not null))
+            return Issue(r.ExpectedOrigin is not null ? "expected_origin" : "expected_url",
+                "CHROME_CONTEXT_REQUIRES_CDP_ELEMENT");
+        if (!uia && !tab && !locator)
+            return Issue("element_id", "FRESH_ELEMENT_REFERENCE_OR_LOCATOR_REQUIRED",
+                ["fresh e1 reference", "fresh c1 reference", "locator with name/automation_id/role"]);
+        if (r.BrowserWindowId is not null)
+        {
+            if (r.BrowserWindowId <= 0) return Issue("browser_window_id", "POSITIVE_ID_REQUIRED");
+            if (!tab) return Issue("element_id", "BROWSER_WINDOW_REQUIRES_CDP_ELEMENT");
+            if (r.InputMode != WindowInputMode.CDP_ONLY)
+                return Issue("input_mode", "BROWSER_WINDOW_REQUIRES_CDP_ONLY", ["CDP_ONLY"]);
+            if (r.ExpectedProfile is null) return Issue("expected_profile", "REQUIRED_FOR_BROWSER_WINDOW");
+            if (r.ExpectedOrigin is null && r.ExpectedUrl is null)
+                return Issue("expected_origin", "BROWSER_WINDOW_REQUIRES_ORIGIN_OR_URL");
+        }
+        if (r.ResolveOnly && !locator)
+            return Issue("element_id", "RESOLVE_ONLY_REQUIRES_LOCATOR");
+        if (locator)
+        {
+            if (r.ElementId != "locator")
+                return Issue("element_id", "LOCATOR_FIELDS_REQUIRE_LOCATOR_REFERENCE", ["locator"]);
+            if (r.LocatorAutomationId is { } aid &&
+                (aid.Length is < 1 or > 128 || string.IsNullOrWhiteSpace(aid) || aid.Contains('\0')))
+                return Issue("locator_automation_id", "NONEMPTY_TEXT_UP_TO_128_REQUIRED");
+            if (r.LocatorName is { } name &&
+                (name.Length is < 1 or > 128 || string.IsNullOrWhiteSpace(name) || name.Contains('\0')))
+                return Issue("locator_name", "NONEMPTY_TEXT_UP_TO_128_REQUIRED");
+            if (r.LocatorRole is { } role && !Enum.IsDefined(role))
+                return Issue("locator_role", "UNSUPPORTED_ROLE", Enum.GetNames<WindowRoleFilter>());
+            if (r.ExpectedOrigin is not null || r.ExpectedUrl is not null)
+                return Issue("expected_origin", "UIA_LOCATOR_CANNOT_USE_DOM_CONTEXT");
+        }
+        else if (r.LocatorAutomationId is not null || r.LocatorName is not null ||
+            r.LocatorRole is not null)
+            return Issue("element_id", "LOCATOR_FIELDS_REQUIRE_LOCATOR_REFERENCE");
+        if (r.ElementPath is not null && (!uia || !WindowInspector.TryParsePath(r.ElementPath, out _)))
+            return Issue("element_path", "VALID_UIA_ELEMENT_PATH_REQUIRED");
+        if (!Enum.IsDefined(r.Action))
+            return Issue("action", "UNSUPPORTED_ACTION", Enum.GetNames<WindowActionKind>());
+        if (!Enum.IsDefined(r.InputMode))
+            return Issue("input_mode", "UNSUPPORTED_MODE", Enum.GetNames<WindowInputMode>());
+        if (r.Action == WindowActionKind.SCROLL)
+        {
+            if (r.ScrollDirection is null || !Enum.IsDefined(r.ScrollDirection.Value))
+                return Issue("scroll_direction", "REQUIRED_FOR_SCROLL", Enum.GetNames<WindowScrollDirection>());
+            if (r.ScrollUnits is < 1 or > 10)
+                return Issue("scroll_units", "EXPECTED_RANGE_1_TO_10");
+        }
+        else if (r.ScrollDirection is not null || r.ScrollUnits != 1)
+            return Issue(r.ScrollDirection is not null ? "scroll_direction" : "scroll_units",
+                "ONLY_VALID_FOR_SCROLL");
+        if (r.Action == WindowActionKind.DRAG)
+        {
+            if (tab && r.InputMode == WindowInputMode.CDP_ONLY)
+            {
+                if (!(requireFresh ? WindowChromeCdp.ValidTabElementRef(r.TargetElementId) :
+                    WindowChromeCdp.WellFormedTabElementRef(r.TargetElementId)))
+                    return Issue("target_element_id", "FRESH_CDP_ELEMENT_REQUIRED_FOR_DRAG");
+                if (r.TargetX is not null || r.TargetY is not null)
+                    return Issue("target_x", "COORDINATES_NOT_ALLOWED_FOR_CDP_DRAG");
+            }
+            else if (r.InputMode != WindowInputMode.CDP_ONLY)
+            {
+                if (r.TargetElementId is not null)
+                    return Issue("target_element_id", "NATIVE_DRAG_REQUIRES_COORDINATES");
+                if (r.TargetX is null || r.TargetY is null)
+                    return Issue(r.TargetX is null ? "target_x" : "target_y",
+                        "BOTH_TARGET_COORDINATES_REQUIRED");
+            }
+            else return Issue("element_id", "CDP_DRAG_REQUIRES_CDP_ELEMENT");
+        }
+        else if (r.TargetX is not null || r.TargetY is not null || r.TargetElementId is not null)
+            return Issue(r.TargetElementId is not null ? "target_element_id" :
+                r.TargetX is not null ? "target_x" : "target_y", "ONLY_VALID_FOR_DRAG");
+        if (r.Action == WindowActionKind.SET_FILES)
+        {
+            if (!tab) return Issue("element_id", "SET_FILES_REQUIRES_CDP_ELEMENT");
+            if (r.InputMode != WindowInputMode.CDP_ONLY)
+                return Issue("input_mode", "SET_FILES_REQUIRES_CDP_ONLY", ["CDP_ONLY"]);
+            if (r.FilePaths is not { Length: >= 1 and <= 16 } ||
+                !r.FilePaths.All(p => p is { Length: >= 3 and <= 1024 } &&
+                    !p.Contains('\0') && Path.IsPathFullyQualified(p)))
+                return Issue("file_paths", "ONE_TO_SIXTEEN_ABSOLUTE_PATHS_REQUIRED");
+        }
+        else if (r.FilePaths is not null)
+            return Issue("file_paths", "ONLY_VALID_FOR_SET_FILES");
+        if (!Enum.IsDefined(r.ExpectedKind))
+            return Issue("expected_kind", "UNSUPPORTED_POSTCONDITION", Enum.GetNames<WindowExpectedKind>());
+        if (r.ObservationTimeoutMs is < 100 or > 15000)
+            return Issue("observation_timeout_ms", "EXPECTED_RANGE_100_TO_15000");
+        if ((r.ExpectedKind is WindowExpectedKind.WINDOW_CREATED or WindowExpectedKind.PROCESS_STARTED) &&
+            (r.ExpectedName is null || r.ExpectedChange != WindowExpectedChange.APPEARS))
+            return Issue(r.ExpectedName is null ? "expected_name" : "expected_change",
+                "NEW_PROCESS_OR_WINDOW_REQUIRES_APPEARS", ["APPEARS"]);
+        if (r.ExpectedKind == WindowExpectedKind.UIA_VALUE)
+        {
+            if (r.ExpectedValue is not { Length: <= 4096 } || r.ExpectedValue.Contains('\0'))
+                return Issue("expected_value", "VALUE_POSTCONDITION_REQUIRES_TEXT_UP_TO_4096");
+            if (r.ExpectedName is null)
+                return Issue("expected_name", "VALUE_POSTCONDITION_REQUIRES_ELEMENT_NAME");
+        }
+        else if (r.ExpectedValue is not null)
+            return Issue("expected_value", "ONLY_VALID_FOR_UIA_VALUE");
+        if (r.ExpectedKind != WindowExpectedKind.UIA_ELEMENT && r.ExpectedName is null)
+            return Issue("expected_name", "REQUIRED_FOR_POSTCONDITION");
+        if ((r.ExpectedName is null) != (r.ExpectedChange is null))
+            return Issue(r.ExpectedName is null ? "expected_name" : "expected_change",
+                "NAME_AND_EXPECTED_CHANGE_REQUIRED_TOGETHER");
+        if (r.ExpectedName is { } expectedName &&
+            (expectedName.Length is < 1 or > 128 || string.IsNullOrWhiteSpace(expectedName) ||
+                expectedName.Contains('\0')))
+            return Issue("expected_name", "NONEMPTY_TEXT_UP_TO_128_REQUIRED");
+        if (r.ExpectedChange is { } expectedChange && !Enum.IsDefined(expectedChange))
+            return Issue("expected_change", "UNSUPPORTED_EXPECTED_CHANGE",
+                Enum.GetNames<WindowExpectedChange>());
+        if (r.ExpectedEnabledName is null && !r.ExpectedEnabled)
+            return Issue("expected_enabled", "FALSE_REQUIRES_EXPECTED_ENABLED_NAME");
+        if (r.ExpectedEnabledName is { } enabledName &&
+            (enabledName.Length is < 1 or > 128 || string.IsNullOrWhiteSpace(enabledName) ||
+             enabledName.Contains('\0')))
+            return Issue("expected_enabled_name", "NONEMPTY_TEXT_UP_TO_128_REQUIRED");
+        if (r.Action == WindowActionKind.KEY_PRESS)
+        {
+            if (r.Key is null && r.VirtualKey is null)
+                return Issue("key", "KEY_OR_VIRTUAL_KEY_REQUIRED", Enum.GetNames<WindowKey>());
+            if (r.Key is { } key && !Enum.IsDefined(key))
+                return Issue("key", "UNSUPPORTED_KEY", Enum.GetNames<WindowKey>());
+            if (r.Key is not null && r.VirtualKey is not null)
+                return Issue("virtual_key", "KEY_AND_VIRTUAL_KEY_MUTUALLY_EXCLUSIVE");
+            if (r.VirtualKey is { } vk && vk is < 1 or > 254)
+                return Issue("virtual_key", "EXPECTED_RANGE_1_TO_254");
+        }
+        else if (r.Key is not null || r.VirtualKey is not null || r.Ctrl || r.Alt || r.Shift || r.Win)
+            return Issue(r.Key is not null ? "key" : r.VirtualKey is not null ? "virtual_key" :
+                "ctrl", "KEY_MODIFIERS_ONLY_VALID_FOR_KEY_PRESS");
+        if (r.Action is WindowActionKind.SET_VALUE or WindowActionKind.TYPE_TEXT)
+        {
+            if (r.Value is not { Length: <= 4096 } || r.Value.Contains('\0'))
+                return Issue("value", "TEXT_REQUIRED_UP_TO_4096");
+        }
+        else if (r.Value is not null) return Issue("value", "ONLY_VALID_FOR_TEXT_ACTIONS");
+        return null;
     }
 
     internal static WindowActionResult InvokeInWorker(WindowActionRequest request)
     {
-        if (!Valid(request)) return new(InvalidCode(request));
+        if (!Valid(request)) return InvalidResult(request);
         using var self = Process.GetCurrentProcess();
         var desktop = DesktopCapture.ObserveDesktop(self.SessionId);
         if (desktop.Code != CaptureCode.COMPLETED)
@@ -392,8 +498,11 @@ internal static class WindowAction
     {
         var clock = Stopwatch.StartNew();
         if (hwnd == IntPtr.Zero || !Valid(request))
-            return new(hwnd == IntPtr.Zero ? WindowActionCode.INVALID_ARGUMENT : InvalidCode(request),
-                ElapsedMs: clock.ElapsedMilliseconds);
+            return hwnd == IntPtr.Zero
+                ? new(WindowActionCode.INVALID_ARGUMENT, Detail: "window_id: WINDOW_HANDLE_REQUIRED",
+                    ArgumentError: Issue("window_id", "WINDOW_HANDLE_REQUIRED"),
+                    ElapsedMs: clock.ElapsedMilliseconds)
+                : InvalidResult(request) with { ElapsedMs = clock.ElapsedMilliseconds };
         if (WindowChromeCdp.WellFormedTabElementRef(request.ElementId))
         {
             if (!WindowChromeCdp.VerifiedChromeProfile(hwnd, request.ExpectedProfile!,
@@ -924,7 +1033,7 @@ internal static class WindowAction
     internal static async Task<WindowActionResult> RunIsolatedAsync(WindowActionRequest request,
         CancellationToken cancellationToken)
     {
-        if (!Valid(request)) return new(InvalidCode(request));
+        if (!Valid(request)) return InvalidResult(request);
         var auditId = Guid.NewGuid().ToString("N");
         if (!WriteAudit(auditId, "INTENT", request, null))
             return new(WindowActionCode.AUDIT_UNAVAILABLE, AuditId: auditId);
