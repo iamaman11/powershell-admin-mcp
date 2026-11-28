@@ -1070,6 +1070,7 @@ Check(WindowChromeCdp.InspectTab(IntPtr.Zero,testWindowId,WindowInspectScope.TAB
     null,null).ElapsedMs is >=0,
     "windows.chrome_inspection_emits_elapsed_ms_on_failures");
 Check(new WindowManageResult(WindowManageCode.INVALID_ARGUMENT).SafeToRetry &&
+    !new WindowManageResult(WindowManageCode.FOREGROUND_UNAVAILABLE).SafeToRetry &&
     !new WindowManageResult(WindowManageCode.EFFECT_UNKNOWN,
         EffectState:WindowEffectState.EFFECT_UNKNOWN).SafeToRetry &&
     new WindowActionResult(WindowActionCode.CONFIRMATION_REQUIRED).SafeToRetry &&
@@ -1525,6 +1526,9 @@ Check(!connectRequest.ActivateWindowForConsent &&
     WindowChromeCdp.ConnectionNextAction(ChromeConnectionState.CONSENT_WINDOW_UNAVAILABLE,
         ChromeConnectionFailureReason.FOREGROUND_DENIED) ==
         ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT &&
+    WindowChromeCdp.ConnectionNextAction(ChromeConnectionState.CONSENT_WINDOW_UNAVAILABLE,
+        ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED) ==
+        ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT &&
     WindowChromeCdp.ConnectionNextAction(ChromeConnectionState.NOT_REQUESTED,
         ChromeConnectionFailureReason.FOREGROUND_DENIED) ==
         ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT &&
@@ -1534,6 +1538,17 @@ Check(!connectRequest.ActivateWindowForConsent &&
     WindowChromeCdp.ConnectionNextAction(ChromeConnectionState.CONNECTED, null) ==
         ChromeConnectionNextAction.NONE,
     "chrome.native_consent_does_not_activate_desktop_without_explicit_opt_in");
+var noActivationFailure = new ChromeConnectionResult(ChromeConnectionCode.OK,
+    ChromeConnectionState.CONSENT_WINDOW_UNAVAILABLE,
+    ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT,
+    FailureReason: WindowChromeCdp.ConsentForegroundFailure(activationRequested: false));
+string noActivationWire = System.Text.Json.JsonSerializer.Serialize(noActivationFailure, PipeWire.Json);
+Check(WindowChromeCdp.ConsentForegroundFailure(activationRequested: true) ==
+        ChromeConnectionFailureReason.FOREGROUND_DENIED &&
+    noActivationFailure.FailureReason == ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED &&
+    noActivationWire.Contains("\"failure_reason\":\"ACTIVATION_NOT_REQUESTED\"", StringComparison.Ordinal) &&
+    noActivationFailure.NextAction == ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT,
+    "chrome.consent_distinguishes_no_activation_request_from_os_foreground_denial");
 var connectReply = new ChromeConnectionResult(ChromeConnectionCode.OK,
     ChromeConnectionState.CONSENT_PENDING, ChromeConnectionNextAction.ALLOW_CHROME_PROMPT);
 Check(new ChromeBrokerRequest(Connection: connectRequest).Valid &&

@@ -226,9 +226,13 @@ fails, the result remains `EFFECT_UNKNOWN`, **not** proof of no effect. For a
 For Chrome, first use `windows.chrome_connection` with the exact profile and
 window. `REQUEST` does not raise Chrome by default: an already foreground
 window can display the native consent dialog; otherwise it returns
-`CONSENT_WINDOW_UNAVAILABLE` with `SHOW_CHROME_FOR_CONSENT`. Optional
+`CONSENT_WINDOW_UNAVAILABLE` with `SHOW_CHROME_FOR_CONSENT` and
+`failure_reason=ACTIVATION_NOT_REQUESTED`. This means no foreground request
+was made, **not** that Windows rejected one. Optional
 `activate_window_for_consent=true` explicitly allows a foreground activation
-attempt *for the permission prompt only*. After user consent, inspect
+attempt *for the permission prompt only*; `FOREGROUND_DENIED` is reserved for
+an attempted but unsuccessful activation. Windows may refuse foreground rights
+even to an elevated process. After user consent, inspect
 `scope=TABS` and `scope=TAB`; ordinary CDP actions remain background-only.
 The application never silently approves Chrome permissions.
 An already authorized `MANAGED_BROWSER` connection may be restored on `STATUS`
