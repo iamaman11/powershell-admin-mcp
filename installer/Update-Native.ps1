@@ -30,7 +30,19 @@ function Select-UpdateArtifact($artifacts,[string]$runId,[string]$commit){
         [long]$candidates[0].size_in_bytes -le 0 -or [long]$candidates[0].size_in_bytes -gt 268435456){
         throw 'UPDATE_ARTIFACT_IDENTITY_UNCONFIRMED'
     }
+    if([string]$candidates[0].digest -cnotmatch '^sha256:[a-f0-9]{64}$'){
+        throw 'UPDATE_ARTIFACT_DIGEST_UNAVAILABLE'
+    }
     return $candidates[0]
+}
+function Assert-UpdateArtifactDigest([string]$archivePath,[string]$digest){
+    if($digest -cnotmatch '^sha256:[a-f0-9]{64}$'){
+        throw 'UPDATE_ARTIFACT_DIGEST_UNAVAILABLE'
+    }
+    $observed=(Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if($observed -cne $digest.Substring(7)){
+        throw 'UPDATE_ARTIFACT_DIGEST_MISMATCH'
+    }
 }
 function Copy-UpdateDownloadStream([IO.Stream]$source,[IO.Stream]$destination,
     [Threading.CancellationToken]$deadline,[long]$expectedBytes,[int]$stallSeconds=30,
@@ -288,8 +300,8 @@ function Test-ScheduledUpdateIdentity($task,[string]$account,[string]$updater,[s
     }elseif($mode -ceq 'prune' -and $expectedCommit -cmatch '^[a-f0-9]{40}$' -and
              $expectedPlan -cmatch '^[a-f0-9]{64}$'){
         '-Action prune -ExpectedCommit '+$expectedCommit+' -ExpectedPlanSha256 '+$expectedPlan
-    }elseif($mode -ceq 'update' -and -not $expectedCommit){
-        '-Action update'
+    }elseif($mode -ceq 'update' -and $expectedCommit -cmatch '^[a-f0-9]{40}$'){
+        '-Action update -ExpectedCommit '+$expectedCommit
     }else{return $false}
     $expectedArguments='-NoProfile -NonInteractive -File "'+$updater+'" '+$verb+
         ' -ScheduledOperator -OperationId '+$operation
@@ -322,7 +334,7 @@ if($ScheduledOperator){
        ($Action -eq 'forget' -and ($RemoteAcceptanceConfirmed -or -not $ExpectedCommit -or $ExpectedPlanSha256)) -or
        ($Action -eq 'prune' -and ($RemoteAcceptanceConfirmed -or -not $ExpectedCommit -or -not $ExpectedPlanSha256)) -or
        ($Action -eq 'accept' -and $ExpectedPlanSha256) -or
-       ($Action -eq 'update' -and ($RemoteAcceptanceConfirmed -or $ExpectedCommit -or $ExpectedPlanSha256))){
+       ($Action -eq 'update' -and ($RemoteAcceptanceConfirmed -or -not $ExpectedCommit -or $ExpectedPlanSha256))){
         throw 'UPDATE_SCHEDULED_OPERATION_INVALID'
     }
     $operatorTask=Get-ScheduledTask -TaskName 'WindowsAdminMCP-OperatorUpdate' -ErrorAction SilentlyContinue
@@ -333,6 +345,7 @@ if($ScheduledOperator){
 }elseif([Console]::IsInputRedirected -or $OperationId){
     throw 'UPDATE_LOCAL_INTERACTIVE_ADMIN_REQUIRED'
 }
+if($Action -eq 'update' -and -not $ExpectedCommit){throw 'UPDATE_EXPECTED_COMMIT_REQUIRED'}
 $root=Join-Path $env:ProgramFiles 'WindowsAdminMCP'
 $native=Join-Path $root 'native\WindowsAdminMCP.exe'
 $startup=Join-Path $root 'native\NativeStartup.ps1'
@@ -548,6 +561,7 @@ try{
         $stage='acquire'
         $main=(Invoke-GhJson "repos/$repo/commits/main").sha
         if($main -cnotmatch '^[a-f0-9]{40}$'){throw 'UPDATE_MAIN_IDENTITY'}
+        if($main -cne $ExpectedCommit){throw 'UPDATE_EXPECTED_COMMIT_MISMATCH'}
         if($main -ceq $installed.commit){
             Write-OperatorStage 'NO_UPDATE'
             [pscustomobject]@{status='NO_UPDATE';commit=$main;startup_ready=$before.startup_ready}|ConvertTo-Json -Compress
@@ -572,6 +586,7 @@ try{
         try{
             Save-UpdateArtifact "https://api.github.com/repos/$repo/actions/artifacts/$($artifact.id)/zip" (([string]$token).Trim()) $archivePath
         }finally{$token=$null}
+        Assert-UpdateArtifactDigest $archivePath ([string]$artifact.digest)
         Expand-UpdateArtifact $archivePath $download
         Remove-Item -LiteralPath $archivePath -Force
         $packages=@(Get-ChildItem -LiteralPath $download -File -Recurse -Filter 'WindowsAdminMCP-win-x64.zip')

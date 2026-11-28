@@ -29,13 +29,19 @@ Check ($parseErrors.Count -eq 0 -and $shadowedAction.Count -eq 0) 'operator.no_c
 $operatorExe='C:\Program Files\PowerShell\7\pwsh.exe'
 $operatorScript='C:\Program Files\WindowsAdminMCP\native\installer\Update-Native.ps1'
 $operatorId='a'*32
+$updateCommit='a'*40
 $action=[pscustomobject]@{Execute=$operatorExe;
-    Arguments=('-NoProfile -NonInteractive -File "'+$operatorScript+'" -Action update -ScheduledOperator -OperationId '+$operatorId)}
+    Arguments=(New-OperatorArguments $operatorScript 'update' $operatorId $updateCommit)}
 $task=[pscustomobject]@{State='Running';Principal=[pscustomobject]@{UserId='ACME\Operator';LogonType='Interactive';RunLevel='Highest'};
     Actions=@($action)}
 Check (Test-OperatorDefinition $task 'ACME\Operator' $operatorExe $operatorScript) 'operator.strict_interactive_scheduler_definition'
-Check (Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript $operatorId) 'operator.updater_checks_running_task_and_operation'
+Check (Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript $operatorId '' '' 'update' $updateCommit) 'operator.updater_checks_running_task_and_operation'
 Check (-not(Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript ('b'*32))) 'operator.rejects_foreign_operation'
+Check (-not(Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript $operatorId '' '' 'update' ('b'*40))) 'operator.update_rejects_changed_target_commit'
+$action.Arguments=$action.Arguments.Replace(' -ExpectedCommit '+$updateCommit,'')
+Check (-not(Test-OperatorDefinition $task 'ACME\Operator' $operatorExe $operatorScript)) 'operator.unpinned_update_denied'
+$action.Arguments=New-OperatorArguments $operatorScript 'update' $operatorId $updateCommit
+Check (Reject {New-OperatorArguments $operatorScript 'update' $operatorId} 'UPDATE_UNKNOWN_OPERATOR_MODE') 'operator.update_requires_full_commit'
 $acceptCommit='b'*40
 $acceptArguments=New-OperatorArguments $operatorScript 'accept' $operatorId $acceptCommit
 $action.Arguments=$acceptArguments
@@ -69,11 +75,11 @@ $action.Arguments=$pruneArgs.Replace(' -ExpectedPlanSha256 '+$backupPlan,'')
 Check (-not(Test-OperatorDefinition $task 'ACME\Operator' $operatorExe $operatorScript)) 'operator.backup_cleanup_requires_plan'
 $action.Arguments=$pruneArgs+' -Unexpected'
 Check (-not(Test-OperatorDefinition $task 'ACME\Operator' $operatorExe $operatorScript)) 'operator.backup_cleanup_rejects_injected_args'
-$action.Arguments=New-OperatorArguments $operatorScript 'update' $operatorId
+$action.Arguments=New-OperatorArguments $operatorScript 'update' $operatorId $updateCommit
 $actual=[Security.Principal.WindowsIdentity]::GetCurrent()
 $task.Principal.UserId=$actual.User.Translate([Security.Principal.NTAccount]).Value
 Check (Test-OperatorDefinition $task 'ACME\Operator' $operatorExe $operatorScript $actual.User.Value) 'operator.scheduler_alias_resolves_exact_sid'
-Check (Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript $operatorId $actual.User.Value) 'operator.updater_scheduler_alias_resolves_exact_sid'
+Check (Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript $operatorId $actual.User.Value '' 'update' $updateCommit) 'operator.updater_scheduler_alias_resolves_exact_sid'
 Check (-not(Test-OperatorDefinition $task 'ACME\Operator' $operatorExe $operatorScript 'S-1-5-18') -and
     -not(Test-ScheduledUpdateIdentity $task 'ACME\Operator' $operatorScript $operatorId 'S-1-5-18')) 'operator.rejects_foreign_principal_sid'
 $task.Principal.UserId='ACME\Operator'
@@ -87,14 +93,25 @@ $runs=@($base,[pscustomobject]@{id=13;head_sha=$sha;head_branch='main';event='pu
     [pscustomobject]@{id=15;head_sha=('b'*40);head_branch='main';event='push';status='completed';conclusion='success'})
 Check ((Select-UpdateRun $runs $sha) -eq 12) 'h5.update_requires_exact_successful_main_push'
 Check (Reject {Select-UpdateRun @($runs[1],$runs[2],$runs[3]) $sha} 'UPDATE_MAIN_CI_NOT_ACCEPTED') 'h5.no_unaccepted_fallback'
-$artifact=[pscustomobject]@{id=123;name='WindowsAdminMCP-offline-package';expired=$false;size_in_bytes=100000000;
+$artifact=[pscustomobject]@{id=123;name='WindowsAdminMCP-offline-package';expired=$false;size_in_bytes=100000000;digest=('sha256:'+('a'*64));
     workflow_run=[pscustomobject]@{id=12;head_sha=$sha}}
 Check ((Select-UpdateArtifact @($artifact) '12' $sha).id -eq 123) 'h5.artifact_bound_to_exact_main_run'
 Check (Reject {Select-UpdateArtifact @($artifact) '13' $sha} 'UPDATE_ARTIFACT_IDENTITY_UNCONFIRMED') 'h5.no_foreign_run_artifact'
 Check (Reject {Select-UpdateArtifact @($artifact) '12' ('b'*40)} 'UPDATE_ARTIFACT_IDENTITY_UNCONFIRMED') 'h5.no_foreign_commit_artifact'
 Check (Reject {Select-UpdateArtifact @($artifact,$artifact) '12' $sha} 'UPDATE_ARTIFACT_IDENTITY_UNCONFIRMED') 'h5.no_ambiguous_artifact'
+$badDigest=[pscustomobject]@{id=123;name=$artifact.name;expired=$false;size_in_bytes=100000000;
+    digest=('sha1:'+('a'*40));workflow_run=$artifact.workflow_run}
+Check (Reject {Select-UpdateArtifact @($badDigest) '12' $sha} 'UPDATE_ARTIFACT_DIGEST_UNAVAILABLE') 'h5.github_artifact_requires_sha256'
 Check (Reject {Select-UpdateArtifact @([pscustomobject]@{id=123;name=$artifact.name;expired=$true;
     size_in_bytes=100000000;workflow_run=$artifact.workflow_run}) '12' $sha} 'UPDATE_ARTIFACT_IDENTITY_UNCONFIRMED') 'h5.no_expired_artifact'
+$digestFixture=Join-Path ([IO.Path]::GetTempPath()) ('update-artifact-'+[guid]::NewGuid().ToString('N')+'.zip')
+try{
+    [IO.File]::WriteAllBytes($digestFixture,[byte[]](1,2,3,4))
+    $correct='sha256:'+((Get-FileHash -LiteralPath $digestFixture -Algorithm SHA256).Hash.ToLowerInvariant())
+    Assert-UpdateArtifactDigest $digestFixture $correct
+    Check $true 'h5.github_artifact_digest_verified'
+    Check (Reject {Assert-UpdateArtifactDigest $digestFixture ('sha256:'+('b'*64))} 'UPDATE_ARTIFACT_DIGEST_MISMATCH') 'h5.github_artifact_digest_tamper_denied'
+}finally{Remove-Item -LiteralPath $digestFixture -Force}
 $response=[Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
 try{
     $response.Content=[Net.Http.ByteArrayContent]::new([byte[]](1,2,3,4,5,6,7,8))

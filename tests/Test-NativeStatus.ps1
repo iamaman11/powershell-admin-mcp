@@ -140,6 +140,10 @@ try{
         $invalidAccept=(Receive $p 75).structuredContent
         Assert ($invalidAccept.status -eq 'INVALID_ARGUMENT' -and
             $invalidAccept.detail -eq 'INVALID_ACTION_ARGUMENTS') 'r5.accept_without_explicit_confirmation_denied'
+        Send $p 76 'tools/call' @{name='powershell_update';arguments=@{action='REQUEST'};_meta=$meta}
+        $unpinRequest=(Receive $p 76).structuredContent
+        Assert ($unpinRequest.status -eq 'INVALID_ARGUMENT' -and
+            $unpinRequest.detail -eq 'INVALID_ACTION_ARGUMENTS') 'r5.unpinned_update_rejected_before_scheduler'
         Assert ($actionTool[0].inputSchema.properties.Contains('input_mode') -and
             $actionTool[0].outputSchema.properties.Contains('effect_evidence') -and
             $actionTool[0].outputSchema.properties.Contains('next_step') -and
