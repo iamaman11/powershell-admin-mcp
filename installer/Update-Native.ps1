@@ -320,6 +320,13 @@ function Assert-InstalledDoctorReport($d){
        $d.schemaVersion -lt 1 -or
        $d.package.status -ne 'VERIFIED'){throw 'UPDATE_INSTALLED_PACKAGE_UNVERIFIED'}
 }
+function Test-UpdateBuildIdentity($manifest,[string]$version){
+    # New releases bind .NET assembly metadata to the source tree; the
+    # manifest separately binds installation to the exact main commit.
+    # Historical packages embedded the commit SHA in the binary instead.
+    $tree=if($manifest.PSObject.Properties.Name -ccontains 'source_tree'){$manifest.source_tree}else{$manifest.commit}
+    return ($tree -cmatch '^[a-f0-9]{40}$' -and $version.EndsWith('+'+$tree,[StringComparison]::Ordinal))
+}
 # Dot-sourcing exposes only the pure checks for isolated CI, not a way around
 # the public local-console guard.
 if($MyInvocation.InvocationName -eq '.'){return}
@@ -484,13 +491,6 @@ function Stop-LocalStdioClients {
     return [pscustomobject]@{clients=$closed;launchers=$launchers}
 }
 function Read-Manifest {Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw|ConvertFrom-Json}
-function Test-UpdateBuildIdentity($manifest,[string]$version){
-    # New releases identify the reproducible compilation by the source-tree
-    # SHA, while the signed package manifest identifies the exact main commit.
-    # Historical releases used the commit SHA in the assembly metadata.
-    $tree=if($manifest.PSObject.Properties.Name -ccontains 'source_tree'){$manifest.source_tree}else{$manifest.commit}
-    return ($tree -cmatch '^[a-f0-9]{40}$' -and $version.EndsWith('+'+$tree,[StringComparison]::Ordinal))
-}
 function Invoke-GhJson([string]$endpoint){
     $PSNativeCommandUseErrorActionPreference=$false
     $raw=& gh api --hostname github.com $endpoint
