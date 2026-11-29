@@ -9,6 +9,7 @@ param([ValidateSet('Verify','Install','Rollback','Prepare','Accept','Maintenance
       [switch]$ReplaceUnaccepted)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($ReplaceUnaccepted -and $Action -ne 'Install'){throw 'REPLACE_UNACCEPTED_INSTALL_ONLY'}
+if($Action -in @('Verify','Install') -and -not $ExpectedCommit){throw 'EXPECTED_COMMIT_REQUIRED'}
 . (Join-Path $PSScriptRoot 'NativeFileSwap.ps1')
 . (Join-Path $PSScriptRoot 'VendorLock.Generated.ps1')
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -277,6 +278,9 @@ try{
         Set-Acl -LiteralPath $item.FullName -AclObject $acl
     }
     $m=Read-Manifest $incoming
+    # A digest proves bytes, not which main revision the operator intended.
+    # Refuse a different commit before touching the live service or files.
+    if($m.commit -cne $ExpectedCommit){throw 'PACKAGE_COMMIT_MISMATCH'}
     if($Action -eq 'Verify'){
         [pscustomobject]@{status='VERIFIED';commit=$m.commit;files=$m.files.Count;installed=$false}|ConvertTo-Json -Compress
         return
