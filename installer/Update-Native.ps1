@@ -627,7 +627,7 @@ try{
         $receipts=@(Get-ChildItem -LiteralPath $download -File -Recurse -Filter 'WindowsAdminMCP-update.json')
         if($packages.Count -ne 1 -or $receipts.Count -ne 1){throw 'UPDATE_ARTIFACT_CONTENT_INVALID'}
         $digest=Read-UpdateReceipt $receipts[0].FullName $main $runId
-        $verified=& $installer -Action Verify -PackagePath $packages[0].FullName -ExpectedSha256 $digest|ConvertFrom-Json
+        $verified=& $installer -Action Verify -PackagePath $packages[0].FullName -ExpectedSha256 $digest -ExpectedCommit $main|ConvertFrom-Json
         if($verified.status -ne 'VERIFIED' -or $verified.commit -cne $main){throw 'UPDATE_PACKAGE_IDENTITY'}
         $candidateNative=Extract-VerifiedDrainTool $packages[0].FullName (Join-Path $download 'candidate')
         # A moving main is not a license to install an unintended revision.
@@ -697,7 +697,7 @@ try{
     }
     $stage=if($Action -eq 'forget'){'legacy_prepare'}else{'swap'}
     if($Action -eq 'update'){
-        $swapped=& $installer -Action Install -PackagePath $packages[0].FullName -ExpectedSha256 $digest -ReplaceUnaccepted:$pending|ConvertFrom-Json
+        $swapped=& $installer -Action Install -PackagePath $packages[0].FullName -ExpectedSha256 $digest -ExpectedCommit $main -ReplaceUnaccepted:$pending|ConvertFrom-Json
         if($swapped.status -ne 'INSTALLED_OFFLINE' -or $swapped.commit -cne $main){throw 'UPDATE_INSTALL_UNCONFIRMED'}
     }elseif($Action -eq 'rollback'){
         $rolled=& $installer -Action Rollback|ConvertFrom-Json
