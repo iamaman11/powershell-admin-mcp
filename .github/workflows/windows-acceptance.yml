@@ -250,7 +250,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'R0_PUBLISH_FAILED'}
           ./research/R0NativeProbe/Test-Native.ps1 -Exe "${{ runner.temp }}/R0NativeProbe/R0NativeProbe.exe" -SdkDll research/R0SdkProbe/bin/Release/net10.0/R0SdkProbe.dll
       - uses: actions/upload-artifact@v7
-        if: success() && (github.event_name == 'push' || github.event_name == 'pull_request')
+        if: success() && (github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         with:
           name: WindowsAdminMCP-offline-package
           path: ${{ runner.temp }}/WindowsAdminMCP-distribution/
@@ -258,7 +258,7 @@ jobs:
   release:
     # Preserve the release status check and verify the published bytes.
     # No second Windows VM, source checkout, restore or compilation.
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    if: ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
     needs: windows
     runs-on: ubuntu-24.04
     timeout-minutes: 3
