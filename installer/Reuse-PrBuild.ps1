@@ -186,7 +186,7 @@ try{
     catch{Write-Host 'REUSE_SYNTHETIC_MERGE_NOT_RETAINED; verified PR HEAD tree required instead'}
     Assert-PrBuildIdentity $pr $run $merge $MainCommit $PrHead $tree $PrNumber $RunId
     if((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -cne $receipt.sha256){throw 'REUSE_PACKAGE_SHA256_MISMATCH'}
-    $validated=& (Join-Path $PSScriptRoot 'Install-Native.ps1') -Action Verify -PackagePath $package -ExpectedSha256 $receipt.sha256|ConvertFrom-Json
+    $validated=& (Join-Path $PSScriptRoot 'Install-Native.ps1') -Action Verify -PackagePath $package -ExpectedSha256 $receipt.sha256 -ExpectedCommit $receipt.commit|ConvertFrom-Json
     if($validated.status -cne 'VERIFIED' -or $validated.commit -cne $receipt.commit){throw 'REUSE_PACKAGE_NOT_VERIFIED'}
     Expand-VerifiedPrNative $package $Destination $tree
     Write-Host "REUSED_PR_BINARY_TREE=$tree PR=$PrNumber RUN=$RunId"
