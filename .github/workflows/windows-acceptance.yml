@@ -214,9 +214,9 @@ jobs:
           $receipt=./installer/New-NativePackage.ps1 -PublishDirectory "${{ runner.temp }}/WindowsAdminMcpCandidate" -Output $package -Commit $env:GITHUB_SHA -SourceTree $tree | ConvertFrom-Json
           Write-Host ("NATIVE_PACKAGE_SHA256="+$receipt.sha256)
           if($env:GITHUB_EVENT_NAME -eq 'pull_request'){
-            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -SmokeOnly
+            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -Commit $env:GITHUB_SHA -SmokeOnly
           }else{
-            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256
+            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -Commit $env:GITHUB_SHA
           }
           $updateReceipt=[ordered]@{schema=1;commit=$env:GITHUB_SHA;run_id=$env:GITHUB_RUN_ID;sha256=$receipt.sha256}
           [IO.File]::WriteAllText((Join-Path "${{ runner.temp }}" 'WindowsAdminMCP-update.json'),($updateReceipt|ConvertTo-Json -Compress))
@@ -246,6 +246,8 @@ jobs:
             installer/Install-Native.ps1
             installer/NativeFileSwap.ps1
             installer/VendorLock.Generated.ps1
+            Install-WindowsAdminMCP.ps1
+            docs/FIRST_INSTALL_WINDOWS.md
           if-no-files-found: error
   release:
     # Preserve the release status check and verify the published bytes.
@@ -271,4 +273,9 @@ jobs:
           [[ "${actual,,}" == "${expected,,}" ]] || exit 1
           [[ "$(jq -er '.commit' "${receipts[0]}")" == "$GITHUB_SHA" ]] || exit 1
           [[ "$(jq -er '.run_id | tostring' "${receipts[0]}")" == "$GITHUB_RUN_ID" ]] || exit 1
+          test -f package/Install-WindowsAdminMCP.ps1
+          test -f package/installer/Install-Native.ps1
+          test -f package/installer/NativeFileSwap.ps1
+          test -f package/installer/VendorLock.Generated.ps1
+          test -f package/docs/FIRST_INSTALL_WINDOWS.md
           echo "RELEASE_ARTIFACT_VERIFIED=$actual"
