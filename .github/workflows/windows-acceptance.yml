@@ -214,12 +214,25 @@ jobs:
           $receipt=./installer/New-NativePackage.ps1 -PublishDirectory "${{ runner.temp }}/WindowsAdminMcpCandidate" -Output $package -Commit $env:GITHUB_SHA -SourceTree $tree | ConvertFrom-Json
           Write-Host ("NATIVE_PACKAGE_SHA256="+$receipt.sha256)
           if($env:GITHUB_EVENT_NAME -eq 'pull_request'){
-            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -SmokeOnly
+            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -Commit $env:GITHUB_SHA -SmokeOnly
           }else{
-            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256
+            ./tests/Test-NativePackage.ps1 -Package $package -Sha256 $receipt.sha256 -Commit $env:GITHUB_SHA
           }
           $updateReceipt=[ordered]@{schema=1;commit=$env:GITHUB_SHA;run_id=$env:GITHUB_RUN_ID;sha256=$receipt.sha256}
           [IO.File]::WriteAllText((Join-Path "${{ runner.temp }}" 'WindowsAdminMCP-update.json'),($updateReceipt|ConvertTo-Json -Compress))
+          # One staging root gives GitHub Actions a deterministic, directly
+          # extractable distribution layout on a machine without Git or SDK.
+          $distribution=Join-Path "${{ runner.temp }}" 'WindowsAdminMCP-distribution'
+          foreach($directory in @($distribution,(Join-Path $distribution 'installer'),(Join-Path $distribution 'docs'))){
+            New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          }
+          Copy-Item -LiteralPath $package -Destination (Join-Path $distribution 'WindowsAdminMCP-win-x64.zip')
+          Copy-Item -LiteralPath (Join-Path "${{ runner.temp }}" 'WindowsAdminMCP-update.json') -Destination (Join-Path $distribution 'WindowsAdminMCP-update.json')
+          foreach($relativePath in @('installer/Install-Native.ps1','installer/NativeFileSwap.ps1','installer/VendorLock.Generated.ps1','Install-WindowsAdminMCP.ps1','docs/FIRST_INSTALL_WINDOWS.md')){
+            Copy-Item -LiteralPath $relativePath -Destination (Join-Path $distribution $relativePath)
+          }
+          $distributedHash=(Get-FileHash -LiteralPath (Join-Path $distribution 'WindowsAdminMCP-win-x64.zip') -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($distributedHash -cne ([string]$receipt.sha256).ToLowerInvariant()){throw 'DISTRIBUTION_SHA256_MISMATCH'}
       - name: Verify experimental SDK wire protocol
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: pwsh
@@ -237,20 +250,15 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'R0_PUBLISH_FAILED'}
           ./research/R0NativeProbe/Test-Native.ps1 -Exe "${{ runner.temp }}/R0NativeProbe/R0NativeProbe.exe" -SdkDll research/R0SdkProbe/bin/Release/net10.0/R0SdkProbe.dll
       - uses: actions/upload-artifact@v7
-        if: success() && (github.event_name == 'push' || github.event_name == 'pull_request')
+        if: success() && (github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         with:
           name: WindowsAdminMCP-offline-package
-          path: |
-            ${{ runner.temp }}/WindowsAdminMCP-win-x64.zip
-            ${{ runner.temp }}/WindowsAdminMCP-update.json
-            installer/Install-Native.ps1
-            installer/NativeFileSwap.ps1
-            installer/VendorLock.Generated.ps1
+          path: ${{ runner.temp }}/WindowsAdminMCP-distribution/
           if-no-files-found: error
   release:
     # Preserve the release status check and verify the published bytes.
     # No second Windows VM, source checkout, restore or compilation.
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    if: ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
     needs: windows
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -271,4 +279,9 @@ jobs:
           [[ "${actual,,}" == "${expected,,}" ]] || exit 1
           [[ "$(jq -er '.commit' "${receipts[0]}")" == "$GITHUB_SHA" ]] || exit 1
           [[ "$(jq -er '.run_id | tostring' "${receipts[0]}")" == "$GITHUB_RUN_ID" ]] || exit 1
+          test -f package/Install-WindowsAdminMCP.ps1
+          test -f package/installer/Install-Native.ps1
+          test -f package/installer/NativeFileSwap.ps1
+          test -f package/installer/VendorLock.Generated.ps1
+          test -f package/docs/FIRST_INSTALL_WINDOWS.md
           echo "RELEASE_ARTIFACT_VERIFIED=$actual"

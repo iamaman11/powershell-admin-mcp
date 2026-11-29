@@ -61,6 +61,14 @@ Replace the example tunnel ID with the **actual newly created, distinct OpenAI T
 
 ## Install, update, trial and rollback
 
+**New Windows computer:** follow the [canonical first-install guide](docs/FIRST_INSTALL_WINDOWS.md).
+Use the successful exact-`main` Windows CI artifact; verify its GitHub outer
+SHA-256, inner package receipt and **required exact expected commit** before
+the first offline service registration. The artifact now includes the same
+`Install-WindowsAdminMCP.ps1` entry point used in the repository. Installation
+never downloads/builds code, configures INTERNET, installs a second service,
+or accepts remote readiness by itself.
+
 ### Agent workflow (new installed version)
 
 - `powershell_status` identifies SCM, the USER worker and the current context. `powershell_exec` is for one short command; `powershell_job` provides durable steps, logs, cancellation, resource serialization and reconciliation. Never resubmit an unknown effect automatically.
@@ -100,8 +108,8 @@ Likewise, an installed updater reporting `UPDATE_ARTIFACT_DOWNLOAD_FAILED` canno
 Manual initial-install and recovery entry points remain available. Use the CI package ZIP and its published SHA-256 from the exact accepted commit, not source-script installation. From a trusted checkout:
 
 ```powershell
-.\Install-WindowsAdminMCP.ps1 -Action Verify -PackagePath <zip> -ExpectedSha256 <sha256>
-.\Install-WindowsAdminMCP.ps1 -Action Install -PackagePath <zip> -ExpectedSha256 <sha256>
+.\Install-WindowsAdminMCP.ps1 -Action Verify -PackagePath <zip> -ExpectedSha256 <sha256> -ExpectedCommit <exact-40-char-sha>
+.\Install-WindowsAdminMCP.ps1 -Action Install -PackagePath <zip> -ExpectedSha256 <sha256> -ExpectedCommit <exact-40-char-sha>
 .\Install-WindowsAdminMCP.ps1 -Action Prepare -ExpectedCommit <commit>
 ```
 

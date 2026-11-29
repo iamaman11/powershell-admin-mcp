@@ -1,4 +1,6 @@
-param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$Sha256,[switch]$SmokeOnly)
+param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$Sha256,
+      [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
+      [switch]$SmokeOnly)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows'){throw 'CI_ONLY'}
 . (Join-Path $PSScriptRoot '../installer/NativeFileSwap.ps1')
@@ -17,10 +19,16 @@ Check ($startupText.Contains('$m.details.child_state -ne ''running''') -and
     $startupText.Contains("status='REMOTE_ACCEPTED'") -and
     -not $startupText.Contains('tools_list') -and
     -not $startupText.Contains('$m.state -ne ''discovered''')) 'r6.accept_does_not_require_fresh_tool_discovery'
-$verified=& $installer -PackagePath $Package -ExpectedSha256 $Sha256|ConvertFrom-Json
+$rejected=$false
+try{& $installer -PackagePath $Package -ExpectedSha256 $Sha256|Out-Null}catch{if($_.Exception.Message -eq 'EXPECTED_COMMIT_REQUIRED'){$rejected=$true}else{throw}}
+Check ($rejected -and -not(Test-Path -LiteralPath $root)) 'fresh.missing_commit_rejected_without_install'
+$rejected=$false
+try{& $installer -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit ('0'*40)|Out-Null}catch{if($_.Exception.Message -eq 'PACKAGE_COMMIT_MISMATCH'){$rejected=$true}else{throw}}
+Check ($rejected -and -not(Test-Path -LiteralPath $root)) 'fresh.mismatched_commit_rejected_without_install'
+$verified=& (Join-Path $PSScriptRoot '../Install-WindowsAdminMCP.ps1') -Action Verify -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit $Commit|ConvertFrom-Json
 Check ($verified.status -eq 'VERIFIED' -and -not(Test-Path -LiteralPath $root)) 'r6.package_verify_no_install'
 $rejected=$false
-try{& $installer -PackagePath $Package -ExpectedSha256 ('0'*64)|Out-Null}catch{if($_.Exception.Message -eq 'PACKAGE_SHA256_MISMATCH'){$rejected=$true}else{throw}}
+try{& $installer -PackagePath $Package -ExpectedSha256 ('0'*64) -ExpectedCommit $Commit|Out-Null}catch{if($_.Exception.Message -eq 'PACKAGE_SHA256_MISMATCH'){$rejected=$true}else{throw}}
 Check $rejected 'r6.wrong_package_digest_rejected'
 if(-not $SmokeOnly){
 $fixture=Join-Path $env:RUNNER_TEMP ('swap-'+[guid]::NewGuid().ToString('N'))
@@ -71,7 +79,7 @@ Invoke-NativeFileSwap -Root $Root -Incoming $Incoming -ServiceExisted $true -Val
 }finally{Remove-Item -LiteralPath $fixture -Recurse -Force}
 }
 try{
-    $result=& $installer -Action Install -PackagePath $Package -ExpectedSha256 $Sha256|ConvertFrom-Json
+    $result=& (Join-Path $PSScriptRoot '../Install-WindowsAdminMCP.ps1') -Action Install -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit $Commit|ConvertFrom-Json
     $svc=Get-CimInstance Win32_Service -Filter "Name='WindowsAdminMCP'"
     Check ($result.status -eq 'INSTALLED_OFFLINE' -and $svc.StartMode -eq 'Manual' -and $svc.State -eq 'Stopped' -and $svc.StartName -eq 'LocalSystem') 'r6.actual_offline_install'
     Check ((Test-Path (Join-Path $root 'client\tunnel-client-runtime.exe')) -and (Test-Path (Join-Path $root 'native\WindowsAdminMCP.exe')) -and (Test-Path (Join-Path $root '.rollback'))) 'r6.stable_install_paths_and_backup'
@@ -136,7 +144,7 @@ try{
     }
     Check (Test-Path -LiteralPath (Join-Path $root 'native\WindowsAdminMCP.ps1') -PathType Leaf) 'r6.installed_operator_entrypoint'
     Check (-not(Get-ScheduledTask -TaskName 'WindowsAdminMCP-Tunnel' -ErrorAction SilentlyContinue)) 'r6.no_unaccepted_autostart'
-    $repeat=& $installer -Action Install -PackagePath $Package -ExpectedSha256 $Sha256|ConvertFrom-Json
+    $repeat=& $installer -Action Install -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit $Commit|ConvertFrom-Json
     Check ($repeat.status -eq 'NOOP' -and $repeat.rollback_retained) 'r6.repeat_install_keeps_rollback'
     # An idle connected stdio frontend holds native DLLs on Windows. Refuse
     # before the first file rename; never kill a client's process in the installer.
@@ -147,11 +155,11 @@ try{
     $null=$frontend.StandardError.ReadToEndAsync()
     try{
         $blocked=$false
-        try{& $installer -Action Install -PackagePath $Package -ExpectedSha256 $Sha256|Out-Null}catch{if($_.Exception.Message -eq 'ACTIVE_FRONTEND_MAINTENANCE_REQUIRED'){$blocked=$true}else{throw}}
+        try{& $installer -Action Install -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit $Commit|Out-Null}catch{if($_.Exception.Message -eq 'ACTIVE_FRONTEND_MAINTENANCE_REQUIRED'){$blocked=$true}else{throw}}
         Check ($blocked -and (Test-Path (Join-Path $root 'native\WindowsAdminMCP.exe')) -and (Get-Content (Join-Path $root 'manifest.json') -Raw|ConvertFrom-Json).commit -eq $result.commit) 'r6.idle_frontend_blocks_before_swap'
     }finally{$frontend.StandardInput.Close();if(-not $frontend.WaitForExit(3000)){$frontend.Kill($true);$frontend.WaitForExit()};$frontend.Dispose()}
     $before=@(Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter 'WindowsAdminMCP.incoming-*').Count
-    $null=& $installer -PackagePath $Package -ExpectedSha256 $Sha256
+    $null=& $installer -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit $Commit
     $after=@(Get-ChildItem -LiteralPath $env:ProgramFiles -Directory -Filter 'WindowsAdminMCP.incoming-*').Count
     Check ($before -eq $after) 'r6.verify_cleans_temporary_tree'
     $blocked=$false
@@ -260,7 +268,7 @@ try{
             if(Test-Path -LiteralPath $legacyPublish){Remove-Item -LiteralPath $legacyPublish -Recurse -Force}
         }
     }
-    $baseline=& $installer -Action Install -PackagePath $legacyPackage -ExpectedSha256 $legacySha|ConvertFrom-Json
+    $baseline=& $installer -Action Install -PackagePath $legacyPackage -ExpectedSha256 $legacySha -ExpectedCommit $legacyCommit|ConvertFrom-Json
     Check ($baseline.commit -ceq $legacyCommit) 'h1.actual_legacy_package_installed'
     $null=& $installer -Action Prepare -ExpectedCommit $baseline.commit
     $task=Get-ScheduledTask -TaskName 'WindowsAdminMCP-Tunnel'
@@ -339,7 +347,7 @@ try{
         [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5))
         [IO.Compression.ZipFile]::CreateFromDirectory($replacementRoot,$replacementZip)
         $newDigest=(Get-FileHash -LiteralPath $replacementZip).Hash
-        $updated=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $newDigest|ConvertFrom-Json
+        $updated=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $newDigest -ExpectedCommit $manifest.commit|ConvertFrom-Json
         Check ($updated.status -eq 'INSTALLED_OFFLINE' -and $updated.commit -eq $manifest.commit -and (Test-Path -LiteralPath (Join-Path $root 'native\upgrade-fixture.txt'))) 'r6.actual_second_package_installed'
         function Read-SavedJob {
             Start-Service WindowsAdminMCP
@@ -418,7 +426,7 @@ try{
         Check ($prepared.status -eq 'TRIAL_PREPARED' -and -not $prepared.logon_enabled -and
             $prepared.service_start -eq 'Manual' -and -not $prepared.rollback_retained) 'r6.restored_baseline_reprepare'
         $null=& $installer -Action Maintenance -ExpectedCommit $baseline.commit
-        $null=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $newDigest
+        $null=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $newDigest -ExpectedCommit $candidateCommit
         # A failed schema-4 trial can be repaired forward without falsely Accepting it.
         $manifest.commit='2222222222222222222222222222222222222222'
         [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5))
@@ -426,15 +434,15 @@ try{
         [IO.Compression.ZipFile]::CreateFromDirectory($replacementRoot,$replacementZip)
         $repairDigest=(Get-FileHash -LiteralPath $replacementZip).Hash
         $blocked=$false
-        try{& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $repairDigest|Out-Null}catch{if($_.Exception.Message -eq 'UNACCEPTED_PREVIOUS_INSTALLATION'){$blocked=$true}else{throw}}
+        try{& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $repairDigest -ExpectedCommit $manifest.commit|Out-Null}catch{if($_.Exception.Message -eq 'UNACCEPTED_PREVIOUS_INSTALLATION'){$blocked=$true}else{throw}}
         Check $blocked 'r6.forward_trial_repair_requires_explicit_switch'
         $held=[IO.File]::Open((Join-Path $root 'native\WindowsAdminMCP.dll'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         try{
             $failed=$false
-            try{& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $repairDigest -ReplaceUnaccepted|Out-Null}catch{$failed=$true}
+            try{& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $repairDigest -ExpectedCommit $manifest.commit -ReplaceUnaccepted|Out-Null}catch{$failed=$true}
             Check ($failed -and (Test-Path (Join-Path $root '.rollback\journal.json')) -and -not(Test-Path (Join-Path $root ('.trial-backup-'+$candidateCommit))) -and (Get-Content (Join-Path $root 'manifest.json') -Raw|ConvertFrom-Json).commit -eq $candidateCommit) 'r6.failed_forward_repair_restores_prior_trial_journal'
         }finally{$held.Dispose()}
-        $repair=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $repairDigest -ReplaceUnaccepted|ConvertFrom-Json
+        $repair=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $repairDigest -ExpectedCommit $manifest.commit -ReplaceUnaccepted|ConvertFrom-Json
         Check ($repair.status -eq 'INSTALLED_OFFLINE' -and $repair.commit -eq $manifest.commit -and -not $repair.autostart -and (Test-Path (Join-Path $root ('.trial-backup-'+$candidateCommit+'\journal.json')))) 'r6.forward_trial_repair_retains_backup_without_acceptance'
         $read=Read-SavedJob
         Check ($read.job.job_id -eq $saved.job_id -and $read.job.execution.stdout.Trim() -ceq 'upgrade-preserved') 'r6.forward_trial_repair_preserves_jobs'
