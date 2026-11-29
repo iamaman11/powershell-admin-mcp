@@ -175,9 +175,10 @@ switch($Action){
   break
  }
  'install' {
+  if(-not $ExpectedCommit){throw 'INSTALL_EXPECTED_COMMIT_REQUIRED'}
   $script=Join-Path $PSScriptRoot 'Install-WindowsAdminMCP.ps1'
   if(-not(Test-Path -LiteralPath $script)){throw 'INSTALL_FROM_TRUSTED_CHECKOUT_WITH_CI_PACKAGE'}
-  & $script -Action Install -PackagePath $PackagePath -ExpectedSha256 $ExpectedSha256;break
+  & $script -Action Install -PackagePath $PackagePath -ExpectedSha256 $ExpectedSha256 -ExpectedCommit $ExpectedCommit;break
  }
  'configure' {
   Assert-Administrator
