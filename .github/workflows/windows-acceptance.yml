@@ -232,7 +232,7 @@ jobs:
             Copy-Item -LiteralPath $relativePath -Destination (Join-Path $distribution $relativePath)
           }
           $distributedHash=(Get-FileHash -LiteralPath (Join-Path $distribution 'WindowsAdminMCP-win-x64.zip') -Algorithm SHA256).Hash.ToLowerInvariant()
-          if($distributedHash -cne $receipt.sha256){throw 'DISTRIBUTION_SHA256_MISMATCH'}
+          if($distributedHash -cne ([string]$receipt.sha256).ToLowerInvariant()){throw 'DISTRIBUTION_SHA256_MISMATCH'}
       - name: Verify experimental SDK wire protocol
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: pwsh
