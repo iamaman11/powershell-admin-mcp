@@ -53,10 +53,11 @@ public enum WindowFocusBehavior
 [JsonConverter(typeof(JsonStringEnumConverter<WindowExecutionMethod>))]
 public enum WindowExecutionMethod { UIA_PATTERN, WIN32_SENDINPUT, CHROME_CDP }
 
-// BACKGROUND_ONLY never dispatches input through a UIA provider: even with
-// AutoSetFocus disabled the provider may activate its window. It permits only
-// consented, addressed CDP web actions. CDP_ONLY has the same dispatch boundary
-// and refuses targets that cannot be mapped to a consented Chrome tab.
+// BACKGROUND_ONLY permits addressed CDP and native UIA patterns with the client's
+// AutoSetFocus disabled; it never requests foreground activation or SendInput.
+// A third-party UIA provider can nevertheless activate its own window, and the
+// result reports that possibility and observed foreground transitions. CDP_ONLY
+// is stricter: only a consented Chrome tab may dispatch, without UIA fallback.
 [JsonConverter(typeof(JsonStringEnumConverter<WindowInputMode>))]
 public enum WindowInputMode { BACKGROUND_ONLY, ALLOW_FOREGROUND_INPUT, CDP_ONLY }
 
@@ -574,7 +575,7 @@ internal static class WindowAction
                     // reject Invoke with UIA_E_ELEMENTNOTENABLED even while they
                     // are visibly enabled. Prefer the existing CDP/verified real
                     // pointer path for web Invoke controls. If no input was sent,
-                    // native UIA remains a background-capable fallback.
+                    // native UIA remains an input-injection-free fallback.
                     if (semanticClick == WindowActionKind.INVOKE && PreferPhysicalWebClick(semanticClick,
                         WindowChromeCdp.IsInsideDocument(element)))
                     {
@@ -784,7 +785,7 @@ internal static class WindowAction
     private static WindowActionResult ScrollTarget(IntPtr hwnd,AutomationElement element,
         WindowActionRequest request,Stopwatch clock)
     {
-        var denied = BlockProviderFocusRisk(request, clock);
+        var denied = BlockNativePatternForMode(request, clock);
         if (denied is not null) return denied;
         try
         {
@@ -957,19 +958,13 @@ internal static class WindowAction
             FailureStage:WindowFailureStage.CDP_TARGET,
             ElapsedMs:clock.ElapsedMilliseconds);
 
-    // UIA client-side AutoSetFocus=false is not a guarantee about an arbitrary
-    // provider's own focus behavior. Reject before COM pattern dispatch; the
-    // caller can select ALLOW_FOREGROUND_INPUT explicitly or use addressed CDP.
-    internal static WindowActionResult? BlockProviderFocusRisk(WindowActionRequest request,
-        Stopwatch clock) => request.InputMode switch
-        {
-            WindowInputMode.BACKGROUND_ONLY => new(WindowActionCode.FOREGROUND_INPUT_DISALLOWED,
-                Detail:"UIA_PROVIDER_FOCUS_NOT_GUARANTEED",
-                FailureStage:WindowFailureStage.PREPARE_UIA,
-                ForegroundChanged:false, ElapsedMs:clock.ElapsedMilliseconds),
-            WindowInputMode.CDP_ONLY => CdpOnlyResult(null, clock),
-            _ => null
-        };
+    // UIA does not require OS pointer/keyboard injection. Native UIA2 disables
+    // client AutoSetFocus and reports provider-caused foreground changes; only
+    // CDP_ONLY forbids the semantic provider route. Physical input remains gated
+    // separately by WindowPhysicalClick.ForegroundInputAllowed.
+    internal static WindowActionResult? BlockNativePatternForMode(WindowActionRequest request,
+        Stopwatch clock) => request.InputMode == WindowInputMode.CDP_ONLY
+            ? CdpOnlyResult(null, clock) : null;
 
     internal static bool PreferPhysicalWebClick(WindowActionKind? semantic, bool insideDocument) =>
         insideDocument && semantic == WindowActionKind.INVOKE;

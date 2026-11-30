@@ -143,7 +143,7 @@ public sealed class WindowTools
     }
 
     [McpServerTool(Name = "windows.invoke_element", UseStructuredContent = true),
-     Description("Exact UIA/Chrome action. BACKGROUND_ONLY: consented CDP; native input needs opt-in. No replay.")]
+     Description("Exact UIA/Chrome action. BACKGROUND_ONLY: CDP or semantic UIA, no OS input. No replay.")]
     public static async Task<WindowActionResult> InvokeElement(string window_id, string element_id,
         WindowActionKind action, string? value = null, bool confirm = true,
         string? element_path = null, string? expected_name = null,

@@ -29,7 +29,8 @@ provide separate end-to-end evidence once the native contract passes.
 | User-approved `profilebridge://` launch | CDP ACK, then new process/window evidence | Readiness remains owned by ProfileBridge |
 | Prompt denied / permission pending | Unknown or explicit pre-dispatch refusal, never fake verified | Inspect Chrome and process state before new action |
 | Existing same-name process | Not enough to assert `PROCESS_STARTED` | New PID with creation identity required |
-| Native UIA in `BACKGROUND_ONLY` | Refused before UIA provider dispatch | No OS focus, mouse, or keyboard capture |
+| Native semantic UIA in `BACKGROUND_ONLY` | `AutoSetFocus=false`, typed focus risk and observed effect | No OS mouse/keyboard input or explicit window activation; provider may change foreground |
+| Physical-only native control in `BACKGROUND_ONLY` | `FOREGROUND_INPUT_DISALLOWED` before input | No OS mouse/keyboard input |
 | Windows foreground policy denied | Typed `FOREGROUND_UNAVAILABLE` | No workaround or covert focus change |
 | CDP target changes, socket disappears, or ACK lost | Typed cause with `safe_to_retry=false` if dispatched | Read-only inspection, no blind redispatch |
 | Durable job interrupted | `NEEDS_RECONCILIATION` with retained history | Human-reviewed independent evidence, no replay |

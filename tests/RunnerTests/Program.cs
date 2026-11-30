@@ -1241,20 +1241,15 @@ var foregroundOptIn = backgroundPolicyClick with { InputMode = WindowInputMode.A
 string foregroundWire = System.Text.Json.JsonSerializer.Serialize(foregroundOptIn, PipeWire.Json);
 var backgroundBlocked = new WindowActionResult(WindowActionCode.FOREGROUND_INPUT_DISALLOWED,
     Detail: "BACKGROUND_ONLY");
-var nativeUiaBlocked = WindowActionNoFocus.Invoke(IntPtr.Zero, [], [1],
-    backgroundPolicyClick with { Action = WindowActionKind.INVOKE }, Stopwatch.StartNew());
 var providerActions = new[] { WindowActionKind.INVOKE, WindowActionKind.SET_VALUE,
     WindowActionKind.SELECT, WindowActionKind.TOGGLE, WindowActionKind.EXPAND,
     WindowActionKind.COLLAPSE, WindowActionKind.SCROLL };
-bool everyNativeProviderActionBlocked = providerActions.All(action =>
+bool everySemanticProviderActionAllowed = providerActions.All(action =>
 {
     var request = backgroundPolicyClick with { Action = action,
         Value = action == WindowActionKind.SET_VALUE ? "example" : null,
         ScrollDirection = action == WindowActionKind.SCROLL ? WindowScrollDirection.DOWN : null };
-    var denied = WindowAction.BlockProviderFocusRisk(request, Stopwatch.StartNew());
-    return denied is { Status: WindowActionCode.FOREGROUND_INPUT_DISALLOWED,
-        ExecutionMethod: null, EffectUnknown: false, ForegroundChanged: false } &&
-        denied.EffectState == WindowEffectState.NO_EFFECT;
+    return WindowAction.BlockNativePatternForMode(request, Stopwatch.StartNew()) is null;
 });
 Check(backgroundPolicyClick.InputMode == WindowInputMode.BACKGROUND_ONLY &&
     !WindowPhysicalClick.ForegroundInputAllowed(backgroundPolicyClick) &&
@@ -1267,19 +1262,12 @@ Check(backgroundPolicyClick.InputMode == WindowInputMode.BACKGROUND_ONLY &&
     backgroundBlocked.EffectState == WindowEffectState.NO_EFFECT &&
     backgroundBlocked.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
     !backgroundBlocked.EffectUnknown &&
-    nativeUiaBlocked.Status == WindowActionCode.FOREGROUND_INPUT_DISALLOWED &&
-    nativeUiaBlocked.FailureStage == WindowFailureStage.PREPARE_UIA &&
-    nativeUiaBlocked.Detail == "UIA_PROVIDER_FOCUS_NOT_GUARANTEED" &&
-    nativeUiaBlocked.ForegroundChanged == false &&
-    nativeUiaBlocked.EffectState == WindowEffectState.NO_EFFECT &&
-    nativeUiaBlocked.ExecutionMethod is null && nativeUiaBlocked.SafeToRetry &&
-    nativeUiaBlocked.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
-    everyNativeProviderActionBlocked &&
-    WindowAction.BlockProviderFocusRisk(foregroundOptIn, Stopwatch.StartNew()) is null &&
-    WindowAction.BlockProviderFocusRisk(backgroundPolicyClick with
+    everySemanticProviderActionAllowed &&
+    WindowAction.BlockNativePatternForMode(foregroundOptIn, Stopwatch.StartNew()) is null &&
+    WindowAction.BlockNativePatternForMode(backgroundPolicyClick with
         { InputMode = WindowInputMode.CDP_ONLY }, Stopwatch.StartNew())?.Status ==
         WindowActionCode.CDP_ONLY_UNAVAILABLE,
-    "windows.background_default_and_explicit_foreground_input_opt_in");
+    "windows.background_semantic_uia_and_explicit_physical_input_opt_in");
 var cdpOnly = backgroundPolicyClick with { InputMode = WindowInputMode.CDP_ONLY };
 var cdpOnlyWire = System.Text.Json.JsonSerializer.Serialize(cdpOnly, PipeWire.Json);
 var cdpOnlyBlocked = WindowAction.CdpOnlyResult(null, Stopwatch.StartNew());
@@ -2975,24 +2963,13 @@ if (uiaDesktop.Code == CaptureCode.COMPLETED)
             new WindowActionRequest(realWindowId, freshButton.ElementId, WindowActionKind.CLICK,
                 null, freshButton.Path, ExpectedName: "CI_UIA_CLICKED",
                 ExpectedChange: WindowExpectedChange.APPEARS))).WaitAsync(TimeSpan.FromSeconds(5));
-        Check(backgroundClick.Status == WindowActionCode.FOREGROUND_INPUT_DISALLOWED &&
-            backgroundClick.EffectState == WindowEffectState.NO_EFFECT &&
-            backgroundClick.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
-            backgroundClick.FailureStage == WindowFailureStage.PREPARE_UIA &&
-            backgroundClick.ExecutionMethod is null &&
-            backgroundClick.ForegroundChanged == false &&
-            Volatile.Read(ref clickCount) == 1,
-            "windows.background_click_denies_native_uia_provider_without_focus_or_effect");
-        var authorizedSemanticClick = await Task.Run(() => WindowAction.InvokeCore(created.Handle,
-            new WindowActionRequest(realWindowId, freshButton.ElementId, WindowActionKind.CLICK,
-                null, freshButton.Path, ExpectedName: "CI_UIA_CLICKED",
-                ExpectedChange: WindowExpectedChange.APPEARS,
-                InputMode: WindowInputMode.ALLOW_FOREGROUND_INPUT))).WaitAsync(TimeSpan.FromSeconds(5));
-        Check(authorizedSemanticClick.Status == WindowActionCode.COMPLETED &&
-            authorizedSemanticClick.EffectState == WindowEffectState.EFFECT_VERIFIED &&
-            authorizedSemanticClick.TargetVerified && Volatile.Read(ref clickCount) == 2 &&
+        Check(backgroundClick.Status == WindowActionCode.COMPLETED &&
+            backgroundClick.EffectState == WindowEffectState.EFFECT_VERIFIED &&
+            backgroundClick.ExecutionMethod == WindowExecutionMethod.UIA_PATTERN &&
+            backgroundClick.FocusBehavior == WindowFocusBehavior.UIA_PROVIDER_MAY_ACTIVATE &&
+            backgroundClick.TargetVerified && Volatile.Read(ref clickCount) == 2 &&
             (bool)created.Form.Invoke(new Func<bool>(() => testCover!.Visible)),
-            "windows.explicit_uiA_click_invokes_occluded_button_once");
+            "windows.background_semantic_uia_click_invokes_occluded_button_once");
         var renamedTree = await Task.Run(() => WindowInspector.InspectCore(
             created.Handle, 3, 40, realWindowId, nameContains: "CI_UIA_CLICKED"));
         var renamedButton = renamedTree.Elements.Single(e => e.Name == "CI_UIA_CLICKED");
