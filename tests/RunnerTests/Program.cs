@@ -3622,7 +3622,7 @@ try
     Check(JobLimits.ValidSteps(longPlan) && longPlan.Sum(s=>s.Command.Length)>48000 &&
         longFirst.Status==StatusCode.OK && longFirst.Job?.TotalSteps==9 &&
         longRepeat.Status==StatusCode.OK && longRepeat.Job?.JobId==longFirst.Job?.JobId &&
-        Call(longRequest with {Steps:[new JobStep("different")]}).Status==StatusCode.CONFLICT,
+        Call(longRequest with {Steps=[new JobStep("different")]}).Status==StatusCode.CONFLICT,
         "issue129.long_commands_nine_steps_and_idempotent_admission");
     Check(!JobLimits.ValidSteps([new JobStep("Write-Output X",JobLimits.MaxTimeoutSeconds+1)]) &&
         JobLimits.ValidSteps([new JobStep("Write-Output X",JobLimits.MaxTimeoutSeconds)]) &&

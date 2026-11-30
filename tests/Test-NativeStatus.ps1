@@ -199,6 +199,15 @@ try{
         $events=(Receive $p 46).structuredContent
         Assert ($events.status -eq 'COMPLETED' -and $events.kind -eq 'EVENT_LOG' -and
             @($events.events).Count -le 5 -and -not $events.Contains('registry_entries')) 'issue72.windows_eventlog_native_bounded_metadata'
+        if($events.Contains('next_cursor') -and $events.next_cursor){
+            Send $p 460 'tools/call' @{name='windows.system_query';arguments=@{kind='EVENT_LOG';event_log='APPLICATION';page_size=5;cursor=$events.next_cursor};_meta=$meta}
+            $nextEvents=(Receive $p 460).structuredContent
+            Assert ($nextEvents.status -eq 'COMPLETED' -and @($nextEvents.events).Count -le 5 -and
+                (@($nextEvents.events).Count -eq 0 -or $nextEvents.events[0].record_id -ne $events.events[-1].record_id)) 'issue129.native_event_bookmark_continuation'
+        }
+        Send $p 461 'tools/call' @{name='windows.system_query';arguments=@{kind='EVENT_LOG';event_log='APPLICATION';page_size=1;offset=250};_meta=$meta}
+        $deepEvents=(Receive $p 461).structuredContent
+        Assert ($deepEvents.status -eq 'COMPLETED' -and @($deepEvents.events).Count -le 1) 'issue129.event_offset_beyond_200'
         Send $p 47 'tools/call' @{name='windows.system_query';arguments=@{kind='REGISTRY';registry_hive='LOCAL_MACHINE';registry_path='SOFTWARE\Microsoft\Windows NT\CurrentVersion';page_size=5};_meta=$meta}
         $registry=(Receive $p 47).structuredContent
         Assert ($registry.status -eq 'COMPLETED' -and $registry.kind -eq 'REGISTRY' -and

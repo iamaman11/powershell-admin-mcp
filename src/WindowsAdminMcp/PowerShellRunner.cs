@@ -132,6 +132,8 @@ internal static class PowerShellRunner
             var errors = await err;
             var warnings = new List<string>();
             var diagnostic = new StringBuilder();
+            int warningChars=0;
+            bool warningTruncated=false;
             // Preserve the retained stream's actual line endings, including
             // an unterminated last line. Filtering warnings must never expand
             // the raw capture beyond the shared result contract.
@@ -140,7 +142,19 @@ internal static class PowerShellRunner
             {
                 string text = lines[i];
                 if (text.StartsWith("MCP_WARNING:", StringComparison.Ordinal))
-                    warnings.Add(text[12..].TrimEnd('\r'));
+                {
+                    string message=text[12..].TrimEnd('\r');
+                    int available=Math.Max(0,8192-warningChars);
+                    if(available==0){warningTruncated=true;continue;}
+                    if(message.Length>available)
+                    {
+                        message=message[..available];
+                        if(message.Length>0 && char.IsHighSurrogate(message[^1]))message=message[..^1];
+                        warningTruncated=true;
+                    }
+                    warnings.Add(message);
+                    warningChars+=message.Length;
+                }
                 else
                 {
                     diagnostic.Append(text);
@@ -150,7 +164,7 @@ internal static class PowerShellRunner
             ExecutionState state = interrupted ?? (await sent ?
                 (exit == 0 ? ExecutionState.COMPLETED : ExecutionState.COMMAND_ERROR) : ExecutionState.OUTPUT_INCOMPLETE);
             return new(state, hash, clock.ElapsedMilliseconds, exit, output.Text, diagnostic.ToString(),
-                warnings.ToArray(), output.Truncated || errors.Truncated,
+                warnings.ToArray(), output.Truncated || errors.Truncated || warningTruncated,
                 interrupted is not null ? "PROCESS_INTERRUPTED" : null);
         }
     }

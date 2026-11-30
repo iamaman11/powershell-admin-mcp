@@ -127,12 +127,12 @@ public sealed class AdminTools
     [McpServerTool(Name="powershell_job",UseStructuredContent=true),
         Description("Durable PS jobs; no replay. submit: operation_key and exactly one of command/steps; status/logs/cancel/resume/reconcile: exactly one of job_id/operation_key; list/prune: neither.")]
     public static async Task<JobReply> Job(JobAction action,
-        [Description("Required for submit; stable idempotency key, 1..100 characters.")] string? operation_key=null,
-        string? job_id=null,
-        [Description("submit only; mutually exclusive with steps, 1..64000 characters.")] string? command=null,
+        [Description("Required for submit; stable idempotency key, 1..100 characters.")] [StringLength(100,MinimumLength=1)] string? operation_key=null,
+        [StringLength(64,MinimumLength=1)] string? job_id=null,
+        [Description("submit only; mutually exclusive with steps, 1..64000 characters.")] [StringLength(JobLimits.MaxCommandChars,MinimumLength=1)] string? command=null,
         [Range(1,JobLimits.MaxTimeoutSeconds)] int timeout_seconds=30,
-        string? working_directory=null,
-        [Description("submit only; mutually exclusive with command. 1..32 steps, 200000 characters and 250000 UTF-8 bytes total.")] JobStep[]? steps=null,
+        [StringLength(1024)] string? working_directory=null,
+        [Description("submit only; mutually exclusive with command. 1..32 steps, 200000 characters and 250000 UTF-8 bytes total.")] [MaxLength(JobLimits.MaxSteps)] JobStep[]? steps=null,
         [Description("Logs: 1-based step.")] [Range(1,JobLimits.MaxSteps)] int? step_index=null,
         [Range(1,JobLimits.MaxSteps)] int? expected_completed_steps=null,
         JobState? state_filter=null,[Range(1,100)] int? page_size=null,[Range(1,long.MaxValue)] long? before_seq=null,
@@ -140,7 +140,7 @@ public sealed class AdminTools
         [Range(0,JobCoordinator.RetentionDays)] int? retain_days=null,
         [Description("USER default; SYSTEM explicit.")] CommandContext? execution_context=null,
         [Description("Logs require authorization.")] bool include_interrupted_command=false,
-        [Description("Serialize jobs; * exclusive.")] string? resource_key=null,
+        [Description("Serialize jobs; * exclusive.")] [StringLength(128,MinimumLength=1)] string? resource_key=null,
         bool include_trace=false,
         [Description("logs only: stdout character offset, from 0.")] [Range(0,PowerShellRunner.OutputLimit)] int? stdout_offset=null,
         [Description("logs only: stderr character offset, from 0.")] [Range(0,PowerShellRunner.OutputLimit)] int? stderr_offset=null,
@@ -176,7 +176,8 @@ public sealed class AdminTools
 
     [McpServerTool(Name="powershell_exec",UseStructuredContent=true),
         Description("PS step; USER default; poll PENDING.")]
-    public static async Task<ExecutionResult> Exec(string command,[Range(1,JobLimits.MaxTimeoutSeconds)] int timeout_seconds=30,
+    public static async Task<ExecutionResult> Exec([StringLength(JobLimits.MaxCommandChars,MinimumLength=1)] string command,
+        [Range(1,JobLimits.MaxTimeoutSeconds)] int timeout_seconds=30,
         string? working_directory=null,string? operation_key=null,CommandContext? execution_context=null,string? resource_key=null,CancellationToken cancellationToken=default)
     {
         var clock=Stopwatch.StartNew();
