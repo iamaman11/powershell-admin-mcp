@@ -67,7 +67,19 @@ internal static class SystemSnapshot
         SystemQueryResult Result(SystemQueryCode code,int? nativeError=null) =>
             new(code,kind,at,NativeError:nativeError,ElapsedMs:watch.ElapsedMilliseconds);
         if(!Valid(kind,pid,serviceName,pageSize,offset,eventLog,eventId,registryHive,registryPath,
-            registryView,includeValue,taskFolder,eventProvider,cursor))return Result(SystemQueryCode.INVALID_ARGUMENT);
+            registryView,includeValue,taskFolder,eventProvider,cursor))
+        {
+            ArgumentDiagnostic? issue = kind switch
+            {
+                SystemQueryKind.EVENT_LOG when eventLog is null => new("event_log","REQUIRED_FOR_EVENT_LOG",
+                    string.Join(", ", Enum.GetNames<SystemEventLogKind>())),
+                SystemQueryKind.REGISTRY when registryHive is null => new("registry_hive","REQUIRED_FOR_REGISTRY",
+                    string.Join(", ", Enum.GetNames<SystemRegistryHive>())),
+                SystemQueryKind.REGISTRY when string.IsNullOrEmpty(registryPath) => new("registry_path","REQUIRED_FOR_REGISTRY"),
+                _ => null
+            };
+            return Result(SystemQueryCode.INVALID_ARGUMENT) with { ArgumentError = issue };
+        }
         if(!OperatingSystem.IsWindows())return Result(SystemQueryCode.UNSUPPORTED_PLATFORM);
         ct.ThrowIfCancellationRequested();
         try

@@ -10,8 +10,9 @@ public sealed class SystemTools
     public static Task<SystemQueryResult> Query(SystemQueryKind kind,[Range(1,int.MaxValue)] int? pid=null,
         [StringLength(256,MinimumLength=1)] string? service_name=null,
         [Range(1,50)] int page_size=50,[Range(0,100000)] int offset=0,
-        SystemEventLogKind? event_log=null,[Range(0,65535)] int? event_id=null,
-        SystemRegistryHive? registry_hive=null,[StringLength(512,MinimumLength=1)] string? registry_path=null,
+        [Description("Required for EVENT_LOG.")] SystemEventLogKind? event_log=null,[Range(0,65535)] int? event_id=null,
+        [Description("Required for REGISTRY.")] SystemRegistryHive? registry_hive=null,
+        [Description("Required for REGISTRY, relative to registry_hive.")] [StringLength(512,MinimumLength=1)] string? registry_path=null,
         SystemRegistryView registry_view=SystemRegistryView.DEFAULT,bool include_value=false,
         [StringLength(256,MinimumLength=1)] string? task_folder=null,SystemEventProviderFilter? event_provider=null,
         [Description("Opaque EVENT_LOG continuation returned in next_cursor. Use offset=0 with a cursor; numeric offsets remain supported.")]

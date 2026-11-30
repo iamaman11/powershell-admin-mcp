@@ -64,12 +64,13 @@ try {
         $d=Call $p 1 'server/discover' @{_meta=$meta}
         Assert ('2026-07-28' -in $d.supportedVersions) 'installed.modern'
     }
+    $required=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'PublishedTools.txt')
     foreach($entry in @(@{p=$a;modern=$false},@{p=$b;modern=$true},@{p=$c;modern=$true})){
         $params=@{};if($entry.modern){$params._meta=$meta}
         $list=Call $entry.p 2 'tools/list' $params
         $names=@($list.tools|ForEach-Object {$_.name})
-        $required=@('powershell_status','powershell_exec','powershell_job','powershell_screenshot','windows.list_windows','windows.inspect_window','windows.capture_window','windows.invoke_element')
-        Assert (@($required|Where-Object {$_ -notin $names}).Count -eq 0 -and $names.Count -eq @($names|Select-Object -Unique).Count) 'installed.required_window_tools_without_duplicates'
+        Assert ($names.Count -eq $required.Count -and @($required|Where-Object {$_ -cnotin $names}).Count -eq 0 -and
+            $names.Count -eq @($names|Select-Object -Unique).Count) 'installed.complete_published_catalog'
         $status=(Tool $entry.p 3 'powershell_status' @{} $entry.modern).structuredContent
         Assert ($status.status -eq 'OK' -and $status.service_pid -eq $expectedPid -and $status.execution_sid -eq 'S-1-5-18') 'installed.shared_service'
     }
@@ -182,6 +183,9 @@ exit 0
         Start-Sleep -Milliseconds 150
     }while($clock.Elapsed.TotalSeconds -lt 10)
     Assert ($result.job.state -eq 'COMPLETED' -and $result.job.execution.stdout.Trim() -ceq 'native-job') 'installed.durable_result'
+    $lookup=& (Join-Path $PSScriptRoot '../installer/Check-LocalClient.ps1') -Executable $Exe -OperationKey $jobKey | ConvertFrom-Json
+    Assert ($lookup.service_status -eq 'OK' -and $lookup.job_lookup -eq 'OK' -and
+        $lookup.job_id -eq $job.job.job_id -and $lookup.job_state -eq 'COMPLETED') 'installed.fresh_client_recovers_job_by_key'
     # Deliberately tiny region. Never print or save actual screen pixels.
     $shot=Tool $b 5 'powershell_screenshot' @{monitor=0;x=0;y=0;width=16;height=16;max_width=256}
     $descriptor=$shot.structuredContent

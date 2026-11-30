@@ -86,6 +86,21 @@ try {
         $bad.structuredContent.kind -eq 'TCP_CONNECTIONS' -and
         -not $bad.structuredContent.Contains('services') -and
         -not $bad.structuredContent.Contains('processes')) 'tcp_schema.invalid_early_reject_typed_result'
+    foreach($case in @(
+        @{query=@{kind='EVENT_LOG'};field='event_log'},
+        @{query=@{kind='REGISTRY'};field='registry_hive'},
+        @{query=@{kind='REGISTRY';registry_hive='CURRENT_USER'};field='registry_path'})){
+        $invalid=Rpc 4 'tools/call' @{name='windows.system_query';arguments=$case.query}
+        Assert ($invalid.structuredContent.status -eq 'INVALID_ARGUMENT' -and
+            $invalid.structuredContent.argument_error.field -ceq $case.field) "system_query.missing_$($case.field)"
+    }
+    $argsInspect=@{window_id='w1:7fffffffffffffff:1092:1dbaf8d88b62800:1';include_details=$true}
+    $normal=Rpc 5 'tools/call' @{name='windows.inspect_window';arguments=$argsInspect}
+    Assert ($normal.structuredContent.status -in @('STALE_WINDOW','USER_CONTEXT_UNAVAILABLE','DESKTOP_UNAVAILABLE','SERVICE_UNAVAILABLE')) 'inspect.detail_default_passes_validation'
+    $argsInspect.max_elements=11
+    $invalid=Rpc 6 'tools/call' @{name='windows.inspect_window';arguments=$argsInspect}
+    Assert ($invalid.structuredContent.status -eq 'INVALID_ARGUMENT' -and
+        $invalid.structuredContent.detail -like 'max_elements:*') 'inspect.explicit_detail_limit_enforced'
 } finally {
     try {$process.StandardInput.Close()} catch {}
     if(-not $process.HasExited){$process.Kill($true)}
