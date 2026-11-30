@@ -640,6 +640,11 @@ try{
         if($prior['store_schema'] -notin @(4,5) -or $prior['commit'] -cnotmatch '^[a-f0-9]{40}$'){
             throw 'UPDATE_ROLLBACK_TARGET_UNPROVEN'
         }
+        # The live service has already reported the authoritative SQLite
+        # version. Fail before stopping ingress if a rollback reader is older.
+        if([int]$prior['store_schema'] -lt [int]$d.store.schemaVersion){
+            throw 'UPDATE_ROLLBACK_STORE_DOWNGRADE_FORBIDDEN'
+        }
         Assert-InstalledRollbackTarget $PSScriptRoot $root $installed $prior
     }
     $stage='drain'

@@ -28,7 +28,7 @@ The registered MCP surface lives only in `Program.cs` (`stdio`): **24 tools**.
 Each tool declares typed arguments and a result DTO. Both capture tools
 return image content plus matching structured metadata; all 24 tools expose
 output schemas. CI reads the *actual* SDK-generated `tools/list` and checks
-the exact inventory, structured outputs and a bounded 80-KiB catalog.
+the exact inventory, structured outputs and a bounded 96-KiB catalog.
 
 Keep these responsibilities separate when adding functionality:
 
