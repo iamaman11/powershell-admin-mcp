@@ -300,6 +300,24 @@ await ChromeAcceptanceFixture.RunAsync();
         !SystemSnapshot.Valid(SystemQueryKind.REGISTRY,null,null,50,0,
             registryHive:SystemRegistryHive.LOCAL_MACHINE,registryPath:@"SOFTWARE",cursor:"opaque"),
         "issue72.system_query_windows_diagnostic_variant_validation");
+    bool schedulerPagesValid=true;
+    foreach(int count in new[]{0,1050,1061,1100})
+    {
+        var visited=new List<int>(count);
+        int offset=0,iterations=0;
+        while(true)
+        {
+            var (end,next)=SystemExtraQueries.PageBoundary(count,offset,50);
+            if(end<offset || end>count){schedulerPagesValid=false;break;}
+            for(int i=offset;i<end;i++)visited.Add(i);
+            if(next is null)break;
+            if(next<=offset || ++iterations>30){schedulerPagesValid=false;break;}
+            offset=next.Value;
+        }
+        schedulerPagesValid&=visited.SequenceEqual(Enumerable.Range(0,count));
+        if(count==1061)schedulerPagesValid&=offset==1050 && visited.Count==1061;
+    }
+    Check(schedulerPagesValid,"issue129.scheduler_1061_pages_last_partial_exact_multiple_and_empty");
     var eventLog=SystemSnapshot.Observe(SystemQueryKind.EVENT_LOG,null,null,5,0,
         CancellationToken.None,eventLog:SystemEventLogKind.APPLICATION);
     var wer=SystemSnapshot.Observe(SystemQueryKind.EVENT_LOG,null,null,5,0,
