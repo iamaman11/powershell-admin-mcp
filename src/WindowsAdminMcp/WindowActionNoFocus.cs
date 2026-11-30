@@ -4,8 +4,9 @@ using System.Runtime.InteropServices;
 
 // Native UIA2 uses the same Windows UI Automation provider as the managed
 // inspector. AutoSetFocus=false prevents client-side focus, but does not
-// constrain arbitrary provider code. Native actions require explicit foreground
-// opt-in; no new NuGet dependency, input injection, or persistent worker.
+// constrain arbitrary provider code. Semantic patterns may run in BACKGROUND_ONLY
+// without OS input; any provider-caused focus transition is reported. No new
+// NuGet dependency, input injection, or persistent worker.
 internal static class WindowActionNoFocus
 {
     private static readonly Guid ClassId = new("e22ad333-b25f-460c-83d0-0581107395c9"); // CUIAutomation8
@@ -58,7 +59,7 @@ internal static class WindowActionNoFocus
     internal static WindowActionResult Invoke(IntPtr hwnd, int[] path, int[] expectedRuntimeId,
         WindowActionRequest request, Stopwatch clock, bool radioInvoke = false)
     {
-        var denied = WindowAction.BlockProviderFocusRisk(request, clock);
+        var denied = WindowAction.BlockNativePatternForMode(request, clock);
         if (denied is not null) return denied;
         if (path.Length > WindowInspector.MaxDepth || expectedRuntimeId.Length is < 1 or > 128)
             return new(WindowActionCode.STALE_ELEMENT,

@@ -55,13 +55,19 @@ internal static class EffectContractsAcceptanceFixture
 
         var syntheticRequest = new WindowActionRequest("invalid-window-id", "invalid-element-id",
             WindowActionKind.INVOKE, null, InputMode: WindowInputMode.BACKGROUND_ONLY);
-        var blocked = WindowAction.BlockProviderFocusRisk(syntheticRequest, Stopwatch.StartNew());
-        check(blocked is { Status: WindowActionCode.FOREGROUND_INPUT_DISALLOWED,
-                ForegroundChanged: false, ExecutionMethod: null } &&
-            blocked.EffectState == WindowEffectState.NO_EFFECT &&
-            blocked.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
-            blocked.EffectEvidence == WindowEffectEvidence.NOT_DISPATCHED,
-            "contracts.background_only_rejects_native_provider_before_dispatch");
+        var rejectedCdpOnly = WindowAction.BlockNativePatternForMode(syntheticRequest with
+            { InputMode = WindowInputMode.CDP_ONLY }, Stopwatch.StartNew());
+        var uiPatternAcknowledged = new WindowActionResult(WindowActionCode.COMPLETED,
+            ExecutionMethod: WindowExecutionMethod.UIA_PATTERN, ForegroundChanged: false);
+        check(WindowAction.BlockNativePatternForMode(syntheticRequest, Stopwatch.StartNew()) is null &&
+            rejectedCdpOnly is { Status: WindowActionCode.CDP_ONLY_UNAVAILABLE,
+                ExecutionMethod: null } &&
+            rejectedCdpOnly.EffectState == WindowEffectState.NO_EFFECT &&
+            rejectedCdpOnly.EffectEvidence == WindowEffectEvidence.NOT_DISPATCHED &&
+            uiPatternAcknowledged.FocusBehavior == WindowFocusBehavior.UIA_PROVIDER_MAY_ACTIVATE &&
+            uiPatternAcknowledged.EffectState == WindowEffectState.EFFECT_UNKNOWN &&
+            !uiPatternAcknowledged.SafeToRetry,
+            "contracts.background_uia_semantic_allowed_without_physical_input_or_false_focus_guarantee");
 
         // A positive process/window observation requires a NEW identity after
         // dispatch, not merely a pre-existing process with a matching name.

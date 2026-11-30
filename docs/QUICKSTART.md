@@ -150,15 +150,17 @@ always means a new action. File receipts share the same 100,000-row and
 3. Choose `INVOKE`, `CLICK`, `DOUBLE_CLICK`, `RIGHT_CLICK`, `SCROLL`, `HOVER`,
    `DRAG`, `KEY_PRESS` or an available semantic pattern. Provide an expected
    postcondition for verification. `input_mode=BACKGROUND_ONLY` is the default:
-   it permits only addressed effects through an already consented Chrome CDP
-   session. Native UIA patterns and OS mouse/keyboard are blocked **before**
-   dispatch because third-party providers may independently activate windows.
-   An unsupported control returns `FOREGROUND_INPUT_DISALLOWED` with
+   it permits addressed effects through a consented Chrome CDP session or
+   native UIA semantic patterns with `AutoSetFocus=false`. Neither route injects
+   OS mouse/keyboard input or explicitly activates a window. A third-party UIA
+   provider can independently change foreground; inspect `focus_behavior` and
+   `foreground_changed` rather than assuming strict focus preservation.
+   Physical-only controls return `FOREGROUND_INPUT_DISALLOWED` with
    `effect_state=NO_EFFECT`, `provider_outcome=NOT_DISPATCHED` and
-   `next_step=CHANGE_INPUT_MODE`. `input_mode=CDP_ONLY` also forbids UIA/OS
+   `next_step=CHANGE_INPUT_MODE`. `input_mode=CDP_ONLY` forbids all UIA/OS
    fallback and reports `CDP_ONLY_UNAVAILABLE` if no Chrome web target is
-   available. Explicit `input_mode=ALLOW_FOREGROUND_INPUT` permits native UIA
-   and verified pointer/keyboard actions, subject to Windows foreground policy.
+   available. Explicit `input_mode=ALLOW_FOREGROUND_INPUT` permits verified
+   pointer/keyboard actions, subject to Windows foreground policy.
    It may change the foreground; choose it only with an explicit opt-in.
    For a Chrome web page, `input_mode=CDP_ONLY` also supports `DRAG` between
    two **fresh** `c1` DOM references using `target_element_id`; neither endpoint
@@ -193,8 +195,8 @@ The following fields have separate meanings:
 | `effect_evidence=POSTCONDITION_NOT_OBSERVED` | A requested postcondition was checked but not seen; still no blind retry |
 | `safe_to_retry=false` | Do not re-dispatch the same state-changing action without independent evidence |
 | `next_step` | Typed guidance such as `INSPECT_AND_SUPPLY_POSTCONDITION` or `INSPECT_STATE_DO_NOT_RETRY` |
-| `focus_behavior=UIA_PROVIDER_MAY_ACTIVATE` | Explicitly authorized native UIA action; provider may change foreground even with automatic focus disabled |
-| `status=FOREGROUND_INPUT_DISALLOWED`, `detail=UIA_PROVIDER_FOCUS_NOT_GUARANTEED` | `BACKGROUND_ONLY` rejected native UIA before dispatch, with `effect_state=NO_EFFECT` |
+| `focus_behavior=UIA_PROVIDER_MAY_ACTIVATE` | Native semantic UIA action; provider may change foreground even with automatic focus disabled |
+| `status=FOREGROUND_INPUT_DISALLOWED`, `detail=BACKGROUND_ONLY` | Physical pointer/keyboard input requires explicit opt-in; no OS input was dispatched |
 | `focus_behavior=UNKNOWN_METHOD_MAY_ACTIVATE` | The action outcome/method is uncertain; do not infer that focus stayed unchanged |
 
 `windows.chrome_tab` and `windows.inspect_window(scope=TABS|TAB)` intentionally
