@@ -80,7 +80,8 @@ public sealed class WindowTools
     [McpServerTool(Name = "windows.inspect_window", UseStructuredContent = true),
      Description("Inspect UIA or Chrome tabs.")]
     public static async Task<WindowInspectResult> InspectWindow(string window_id, int max_depth = 12,
-        int max_elements = 100, string? start_path = null, string? start_element_id = null,
+        [Description("Default 100, or 10 when include_details=true.")] int? max_elements = null,
+        string? start_path = null, string? start_element_id = null,
         int offset = 0, bool include_details = false, string? name_contains = null,
         WindowRoleFilter? role_filter = null, int wait_ms = 0,
         WindowInspectScope scope = WindowInspectScope.WINDOW, string? tab_id = null,
@@ -88,12 +89,13 @@ public sealed class WindowTools
         int? browser_window_id = null,
         CancellationToken cancellationToken = default)
     {
-        if (!WindowInspector.ValidArguments(window_id, max_depth, max_elements,
+        int pageSize = max_elements ?? (include_details ? 10 : 100);
+        if (!WindowInspector.ValidArguments(window_id, max_depth, pageSize,
             start_path, start_element_id, offset, include_details,
             name_contains, role_filter, wait_ms, scope, tab_id,
             expected_profile, expected_origin, expected_url, browser_window_id))
             return new(WindowInspectCode.INVALID_ARGUMENT, [], Detail: WindowInspector.ArgumentError(
-                window_id, max_depth, max_elements, start_path, start_element_id, offset,
+                window_id, max_depth, pageSize, start_path, start_element_id, offset,
                 include_details, name_contains, role_filter, wait_ms, scope, tab_id,
                 expected_profile, expected_origin, expected_url, browser_window_id));
         var status = await AdminTools.Status(cancellationToken: cancellationToken);
@@ -112,7 +114,7 @@ public sealed class WindowTools
             return new(resolved == WindowResolveCode.ACCESS_DENIED ? WindowInspectCode.ACCESS_DENIED :
                 resolved == WindowResolveCode.WRONG_SESSION ? WindowInspectCode.USER_CONTEXT_UNAVAILABLE :
                 WindowInspectCode.STALE_WINDOW, [], Detail: resolved.ToString());
-        return await WindowInspector.RunIsolatedAsync(window_id, max_depth, max_elements,
+        return await WindowInspector.RunIsolatedAsync(window_id, max_depth, pageSize,
             cancellationToken, start_path, start_element_id, offset, include_details,
             name_contains, role_filter, wait_ms, scope, tab_id,
             expected_profile, expected_origin, expected_url, browser_window_id);

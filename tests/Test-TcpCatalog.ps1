@@ -43,6 +43,7 @@ try {
     $system=@($list.tools|Where-Object {$_.name -eq 'windows.system_query'})
     $tcp=@($list.tools|Where-Object {$_.name -eq 'windows.tcp_connections'})
     Assert ($system.Count -eq 1 -and $tcp.Count -eq 1) 'tcp_schema.both_legacy_and_dedicated_entrypoints'
+    Assert ($system[0].outputSchema.properties.Contains('argument_error')) 'system_query.typed_argument_error_in_output_schema'
     $systemKind=$system[0].inputSchema.properties.kind|ConvertTo-Json -Depth 20 -Compress
     Assert ($systemKind.Contains('TCP_CONNECTIONS',[StringComparison]::Ordinal)) 'tcp_schema.discriminator_advertises_tcp_connections'
     $tcpProperties=$tcp[0].inputSchema.properties
@@ -86,6 +87,27 @@ try {
         $bad.structuredContent.kind -eq 'TCP_CONNECTIONS' -and
         -not $bad.structuredContent.Contains('services') -and
         -not $bad.structuredContent.Contains('processes')) 'tcp_schema.invalid_early_reject_typed_result'
+    foreach($case in @(
+        @{query=@{kind='EVENT_LOG'};field='event_log';reason='REQUIRED_FOR_EVENT_LOG'},
+        @{query=@{kind='REGISTRY'};field='registry_hive';reason='REQUIRED_FOR_REGISTRY'},
+        @{query=@{kind='REGISTRY';registry_hive='CURRENT_USER'};field='registry_path';reason='REQUIRED_FOR_REGISTRY'},
+        @{query=@{kind='SCHEDULED_TASKS';task_folder='../bad'};field='task_folder';reason='INVALID_PATH'},
+        @{query=@{kind='PROCESSES';pid=42;offset=50};field='offset';reason='FILTERED_QUERY_REQUIRES_ZERO_OFFSET'},
+        @{query=@{kind='NETWORK_INTERFACES';event_log='SYSTEM'};field='event_log';reason='NOT_APPLICABLE_OR_INVALID'},
+        @{query=@{kind='REGISTRY';registry_hive='CURRENT_USER';registry_path='Software';event_id=0};field='event_id';reason='NOT_APPLICABLE_OR_INVALID'},
+        @{query=@{kind='EVENT_LOG';event_log='SYSTEM';cursor='opaque';offset=1};field='cursor';reason='REQUIRES_EVENT_LOG_AND_ZERO_OFFSET'})){
+        $invalid=Rpc 4 'tools/call' @{name='windows.system_query';arguments=$case.query}
+        Assert ($invalid.structuredContent.status -eq 'INVALID_ARGUMENT' -and
+            $invalid.structuredContent.argument_error.field -ceq $case.field -and
+            $invalid.structuredContent.argument_error.reason -ceq $case.reason) "system_query.typed_invalid_$($case.field)_$($case.reason)"
+    }
+    $argsInspect=@{window_id='w1:7fffffffffffffff:1092:1dbaf8d88b62800:1';include_details=$true}
+    $normal=Rpc 5 'tools/call' @{name='windows.inspect_window';arguments=$argsInspect}
+    Assert ($normal.structuredContent.status -in @('STALE_WINDOW','USER_CONTEXT_UNAVAILABLE','DESKTOP_UNAVAILABLE','SERVICE_UNAVAILABLE')) 'inspect.detail_default_passes_validation'
+    $argsInspect.max_elements=11
+    $invalid=Rpc 6 'tools/call' @{name='windows.inspect_window';arguments=$argsInspect}
+    Assert ($invalid.structuredContent.status -eq 'INVALID_ARGUMENT' -and
+        $invalid.structuredContent.detail -like 'max_elements:*') 'inspect.explicit_detail_limit_enforced'
 } finally {
     try {$process.StandardInput.Close()} catch {}
     if(-not $process.HasExited){$process.Kill($true)}

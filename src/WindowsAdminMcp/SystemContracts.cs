@@ -58,4 +58,5 @@ public sealed record SystemQueryResult(
     [property:JsonPropertyName("next_offset"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? NextOffset = null,
     [property:JsonPropertyName("next_cursor"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? NextCursor = null,
     [property:JsonPropertyName("native_error"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? NativeError = null,
-    [property:JsonPropertyName("elapsed_ms")] long ElapsedMs = 0);
+    [property:JsonPropertyName("elapsed_ms")] long ElapsedMs = 0,
+    [property:JsonPropertyName("argument_error"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ArgumentDiagnostic? ArgumentError = null);

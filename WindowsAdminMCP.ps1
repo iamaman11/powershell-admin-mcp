@@ -1,7 +1,7 @@
 # Thin native operator. The old PowerShell MCP server and launcher are retired.
 [CmdletBinding()]
 param(
- [ValidateSet('start','status','stop','doctor','test','install','configure','add-tunnel','configure-tunnel','list-tunnels','disable-tunnel','enable-tunnel','remove-tunnel','update','rollback','accept')][string]$Action='status',
+ [ValidateSet('start','status','stop','doctor','test','install','configure','add-tunnel','configure-tunnel','list-tunnels','disable-tunnel','enable-tunnel','remove-tunnel','update','rollback','accept','check-client')][string]$Action='status',
  [string]$PackagePath,
  [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
  [ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit,
@@ -9,7 +9,8 @@ param(
  [switch]$RemoteAcceptanceConfirmed,
  [ValidatePattern('^tunnel_[a-f0-9]{32}$')][string]$TunnelId,
  [ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')][string]$ProfileId,
- [ValidateSet('STANDARD','INTERNET')][string]$NetworkMode
+ [ValidateSet('STANDARD','INTERNET')][string]$NetworkMode,
+ [ValidateLength(1,100)][string]$OperationKey
 )
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:ProgramFiles 'WindowsAdminMCP'
@@ -154,7 +155,12 @@ function Get-ExistingTunnelId {
 }
 
 Assert-Administrator
+if($OperationKey -and $Action -ne 'check-client'){throw 'OPERATION_KEY_REQUIRES_CHECK_CLIENT'}
 switch($Action){
+ 'check-client' {
+  & (Join-Path $PSScriptRoot 'installer/Check-LocalClient.ps1') -Executable $native -OperationKey $OperationKey
+  break
+ }
  'status' { & $startup -Action Status;break }
  'start' {
   $expected=(Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw|ConvertFrom-Json).files.'native/WindowsAdminMCP.exe'

@@ -6,6 +6,23 @@ are needed for the native operations below.
 
 ## Choose the tool by task
 
+When a local client reports `Transport closed`, run the operator from an elevated PowerShell 7 console:
+
+```powershell
+& "$env:ProgramFiles\WindowsAdminMCP\native\WindowsAdminMCP.ps1" check-client
+```
+
+This opens a fresh local stdio connection, negotiates MCP, reads the catalog and checks the service.
+If it succeeds, reconnect the affected client. The report covers the new local connection only.
+For a command with side effects, supply a unique `operation_key` to `powershell_exec` before dispatch.
+After a lost reply, add `-OperationKey <original-key>` to `check-client` to read the job ID and state.
+A missing entry or unknown effect requires independent verification before any repeat.
+
+Each `powershell_exec` starts a fresh, noninteractive PowerShell 7 process without a PowerShell profile.
+Pass `working_directory` explicitly when relative paths matter. Put dependent commands in one script block
+to share variables, imports and the current directory. For frequent process or file lookups, use
+`windows.system_query` or `windows.file_query` to avoid starting a shell.
+
 | Need | Tool |
 | --- | --- |
 | Is the service working? | `powershell_status` (`include_diagnostics=true` for a detailed check) |
@@ -74,6 +91,10 @@ truncated or hashed in bounded result fields. This may reveal sensitive
 configuration to the authorized caller. For `SCHEDULED_TASKS`, optionally
 select `task_folder` (default `\`); results list tasks in that exact folder,
 including hidden tasks allowed by ACLs, but never execution arguments.
+Invalid system-query combinations return `INVALID_ARGUMENT` with a typed
+`argument_error` (`field`, `reason`, optional `allowed`, `next_step=FIX_ARGUMENTS`).
+Correct that field before submitting a new request; diagnostics never echo
+registry paths, service names or other supplied values.
 No query elevates a token, modifies state, or bypasses ACLs. Unavailable details
 are explicitly marked rather than silently turned into zero. For privileged
 modifications or other diagnostics, `powershell_exec` continues to support

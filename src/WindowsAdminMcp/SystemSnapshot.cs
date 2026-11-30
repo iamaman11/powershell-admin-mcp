@@ -56,6 +56,60 @@ internal static class SystemSnapshot
         eventLog is null && eventId is null && hive is null && path is null &&
         view==SystemRegistryView.DEFAULT && !includeValue && taskFolder is null && eventProvider is null;
 
+    // Called only after Valid has rejected the request. Never echo parameter
+    // values: registry paths and service names can contain private information.
+    private static ArgumentDiagnostic InvalidArgument(SystemQueryKind kind,int? pid,string? serviceName,
+        int pageSize,int offset,SystemEventLogKind? eventLog,int? eventId,
+        SystemRegistryHive? registryHive,string? registryPath,SystemRegistryView registryView,
+        bool includeValue,string? taskFolder,SystemEventProviderFilter? eventProvider,string? cursor)
+    {
+        if(!Enum.IsDefined(kind))return new("kind","UNSUPPORTED_VALUE");
+        if(pageSize is <1 or >50)return new("page_size","OUT_OF_RANGE","1..50");
+        if(offset is <0 or >100000)return new("offset","OUT_OF_RANGE","0..100000");
+        if(cursor is not null && (kind!=SystemQueryKind.EVENT_LOG || offset!=0 || cursor.Length is <1 or >8192))
+            return new("cursor","REQUIRES_EVENT_LOG_AND_ZERO_OFFSET");
+        if(pid is <=0)return new("pid","OUT_OF_RANGE","1..2147483647");
+        if(serviceName is not null && (serviceName.Length is <1 or >256 || string.IsNullOrWhiteSpace(serviceName)))
+            return new("service_name","INVALID_NAME");
+        if(kind==SystemQueryKind.EVENT_LOG && eventLog is null)
+            return new("event_log","REQUIRED_FOR_EVENT_LOG",string.Join(", ",Enum.GetNames<SystemEventLogKind>()));
+        if(kind==SystemQueryKind.REGISTRY && registryHive is null)
+            return new("registry_hive","REQUIRED_FOR_REGISTRY",string.Join(", ",Enum.GetNames<SystemRegistryHive>()));
+        if(kind==SystemQueryKind.REGISTRY && string.IsNullOrEmpty(registryPath))
+            return new("registry_path","REQUIRED_FOR_REGISTRY");
+        if(kind==SystemQueryKind.REGISTRY &&
+            (registryPath!.Length>512 || registryPath.Contains('\0')))
+            return new("registry_path","INVALID_PATH");
+        if(kind==SystemQueryKind.SCHEDULED_TASKS && taskFolder is not null &&
+            !SystemExtraQueries.ValidTaskFolder(taskFolder))return new("task_folder","INVALID_PATH");
+        if(kind==SystemQueryKind.PROCESSES && pid is not null && offset!=0)
+            return new("offset","FILTERED_QUERY_REQUIRES_ZERO_OFFSET");
+        if(kind==SystemQueryKind.SERVICES && serviceName is not null && offset!=0)
+            return new("offset","FILTERED_QUERY_REQUIRES_ZERO_OFFSET");
+        if(pid is not null && kind is not (SystemQueryKind.PROCESSES or SystemQueryKind.TCP_CONNECTIONS))
+            return new("pid","NOT_APPLICABLE_TO_KIND");
+        if(serviceName is not null && kind!=SystemQueryKind.SERVICES)
+            return new("service_name","NOT_APPLICABLE_TO_KIND");
+        if(eventLog is not null && (kind!=SystemQueryKind.EVENT_LOG || !Enum.IsDefined(eventLog.Value)))
+            return new("event_log","NOT_APPLICABLE_OR_INVALID");
+        if(eventId is not null && (kind!=SystemQueryKind.EVENT_LOG || eventId is <0 or >65535))
+            return new("event_id","NOT_APPLICABLE_OR_INVALID");
+        if(eventProvider is not null && (kind!=SystemQueryKind.EVENT_LOG || !Enum.IsDefined(eventProvider.Value)))
+            return new("event_provider","NOT_APPLICABLE_OR_INVALID");
+        if(registryHive is not null && (kind!=SystemQueryKind.REGISTRY || !Enum.IsDefined(registryHive.Value)))
+            return new("registry_hive","NOT_APPLICABLE_OR_INVALID");
+        if(registryPath is not null && kind!=SystemQueryKind.REGISTRY)
+            return new("registry_path","NOT_APPLICABLE_TO_KIND");
+        if(registryView!=SystemRegistryView.DEFAULT && kind!=SystemQueryKind.REGISTRY ||
+            kind==SystemQueryKind.REGISTRY && !Enum.IsDefined(registryView))
+            return new("registry_view","NOT_APPLICABLE_OR_INVALID");
+        if(includeValue && kind!=SystemQueryKind.REGISTRY)
+            return new("include_value","NOT_APPLICABLE_TO_KIND");
+        if(taskFolder is not null && kind!=SystemQueryKind.SCHEDULED_TASKS)
+            return new("task_folder","NOT_APPLICABLE_TO_KIND");
+        return new("query","INVALID_PARAMETER_COMBINATION");
+    }
+
     internal static SystemQueryResult Observe(SystemQueryKind kind,int? pid,string? serviceName,
         int pageSize,int offset,CancellationToken ct,SystemEventLogKind? eventLog=null,int? eventId=null,
         SystemRegistryHive? registryHive=null,string? registryPath=null,
@@ -67,7 +121,13 @@ internal static class SystemSnapshot
         SystemQueryResult Result(SystemQueryCode code,int? nativeError=null) =>
             new(code,kind,at,NativeError:nativeError,ElapsedMs:watch.ElapsedMilliseconds);
         if(!Valid(kind,pid,serviceName,pageSize,offset,eventLog,eventId,registryHive,registryPath,
-            registryView,includeValue,taskFolder,eventProvider,cursor))return Result(SystemQueryCode.INVALID_ARGUMENT);
+            registryView,includeValue,taskFolder,eventProvider,cursor))
+        {
+            ArgumentDiagnostic issue=InvalidArgument(kind,pid,serviceName,pageSize,offset,
+                eventLog,eventId,registryHive,registryPath,registryView,includeValue,
+                taskFolder,eventProvider,cursor);
+            return Result(SystemQueryCode.INVALID_ARGUMENT) with { ArgumentError = issue };
+        }
         if(!OperatingSystem.IsWindows())return Result(SystemQueryCode.UNSUPPORTED_PLATFORM);
         ct.ThrowIfCancellationRequested();
         try
