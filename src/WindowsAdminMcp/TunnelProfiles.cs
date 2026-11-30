@@ -3,6 +3,9 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<TunnelNetworkMode>))]
+internal enum TunnelNetworkMode { STANDARD, INTERNET }
+
 // Existing DPAPI credential remains the primary profile. Optional extra files
 // are independently encrypted, bounded, ACL-protected and versioned. No second
 // store or daemon: the single interactive tunnel owner watches this directory.
@@ -16,6 +19,7 @@ internal static class TunnelProfiles
     {
         internal int Port => Credential.HealthPort;
         internal string TunnelId => Credential.TunnelId;
+        internal TunnelNetworkMode NetworkMode => Credential.EffectiveNetworkMode;
     }
 
     internal static bool ValidName(string? id) => id is not null &&

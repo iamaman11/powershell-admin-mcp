@@ -24,14 +24,22 @@ internal static class TunnelHost
         [property: JsonPropertyName("tunnel_id")] string TunnelId,
         [property: JsonPropertyName("runtime_key")] string RuntimeKey,
         [property: JsonPropertyName("profile_id")] string ProfileId = TunnelProfiles.Primary,
-        [property: JsonPropertyName("health_port")] int HealthPort = TunnelProfiles.PrimaryPort);
+        [property: JsonPropertyName("health_port")] int HealthPort = TunnelProfiles.PrimaryPort,
+        // Absence means INTERNET for existing encrypted credentials. New
+        // standard-Windows installations explicitly set STANDARD.
+        [property: JsonPropertyName("network_mode")] TunnelNetworkMode? NetworkMode = null)
+    {
+        [JsonIgnore]
+        internal TunnelNetworkMode EffectiveNetworkMode => NetworkMode ?? TunnelNetworkMode.INTERNET;
+    }
 
     internal static bool Valid(Credential? c) => c is
         { Version: 1, TunnelId: not null, RuntimeKey: not null } &&
         Regex.IsMatch(c.TunnelId, @"\Atunnel_[a-f0-9]{32}\z", RegexOptions.CultureInvariant) &&
         !string.IsNullOrWhiteSpace(c.RuntimeKey) && c.RuntimeKey.Length <= 16384 &&
         !c.RuntimeKey.Contains('\0') && !c.RuntimeKey.Contains('\r') && !c.RuntimeKey.Contains('\n') &&
-        TunnelProfiles.ValidName(c.ProfileId) && c.HealthPort is >= 1024 and <= 65535;
+        TunnelProfiles.ValidName(c.ProfileId) && c.HealthPort is >= 1024 and <= 65535 &&
+        (c.NetworkMode is null || Enum.IsDefined(c.NetworkMode.Value));
 
     internal static ProcessStartInfo StartInfo(string vendor,string frontend,Credential credential)
     {
@@ -142,25 +150,17 @@ internal static class TunnelHost
                     if(workerTask.IsCompleted)return WorkerEnded(workerTask);
                     if(chromeBrokerTask.IsCompleted)return WorkerEnded(chromeBrokerTask);
                     var dependency=TunDependency.Observe();
-                    if(dependency!=previous)
-                    {
-                        Report(dependency==TunReadiness.READY?Code.TUN_READY:Code.WAITING_FOR_TUN,0,dependency:dependency);
-                        previous=dependency;
-                    }
                     bool serviceReady=false;
-                    if(dependency==TunReadiness.READY)
+                    try
                     {
-                        try
+                        var status=await AdminTools.Status(cancellationToken:CancellationToken.None);
+                        if(status.Status==StatusCode.OK && status.ServicePid is int currentPid && status.ExecutionSid=="S-1-5-18")
                         {
-                            var status=await AdminTools.Status(cancellationToken:CancellationToken.None);
-                            if(status.Status==StatusCode.OK && status.ServicePid is int currentPid && status.ExecutionSid=="S-1-5-18")
-                            {
-                                using var service=Process.GetProcessById(currentPid);
-                                serviceReady=string.Equals(service.MainModule?.FileName,frontend,StringComparison.OrdinalIgnoreCase);
-                            }
+                            using var service=Process.GetProcessById(currentPid);
+                            serviceReady=string.Equals(service.MainModule?.FileName,frontend,StringComparison.OrdinalIgnoreCase);
                         }
-                        catch(Exception e) when(e is Win32Exception or ArgumentException or InvalidOperationException or UnauthorizedAccessException) { }
                     }
+                    catch(Exception e) when(e is Win32Exception or ArgumentException or InvalidOperationException or UnauthorizedAccessException) { }
                     if(!serviceReady)
                     {
                         foreach(var session in active.Values)await session.StopAsync();
@@ -186,6 +186,11 @@ internal static class TunnelHost
                         continue; // Keep already running healthy peers until configuration is repaired.
                     }
                     var configured=profiles.ToDictionary(p=>p.Id,StringComparer.Ordinal);
+                    if(profiles.Any(p=>p.NetworkMode==TunnelNetworkMode.INTERNET) && dependency!=previous)
+                    {
+                        Report(dependency==TunReadiness.READY?Code.TUN_READY:Code.WAITING_FOR_TUN,0,dependency:dependency);
+                        previous=dependency;
+                    }
                     foreach(string id in denied.Keys.ToArray())if(!configured.ContainsKey(id))denied.Remove(id);
                     foreach(var (id,session) in active.ToArray())
                     {
@@ -197,6 +202,17 @@ internal static class TunnelHost
                     }
                     foreach(var profile in profiles)
                     {
+                        // Only a profile which selected INTERNET requires the
+                        // external TUN. STANDARD uses Windows' normal network.
+                        if(profile.NetworkMode==TunnelNetworkMode.INTERNET && dependency!=TunReadiness.READY)
+                        {
+                            if(active.Remove(profile.Id,out var waiting))
+                            {
+                                await waiting.StopAsync();
+                                Report(Code.TUN_LOST,0,dependency:dependency,profile:profile.Id);
+                            }
+                            continue;
+                        }
                         if(denied.TryGetValue(profile.Id,out var blocked) && blocked!=profile.Fingerprint)denied.Remove(profile.Id);
                         if(active.TryGetValue(profile.Id,out var session))
                         {

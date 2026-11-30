@@ -32,7 +32,10 @@ internal sealed record AdminRequest([property: JsonRequired] AdminOperation Oper
     [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] FileReceiptRequest? FileReceipt = null,
     [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] FileManageRequest? FileManage = null,
     [property: JsonPropertyName("trace_timing"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
-        bool TraceTiming = false);
+        bool TraceTiming = false,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? StdoutOffset = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? StderrOffset = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? OutputPageChars = null);
 
 [JsonConverter(typeof(JsonStringEnumConverter<CommandContext>))]
 public enum CommandContext { SYSTEM, USER, UNCONFIRMED }
@@ -69,8 +72,12 @@ public sealed record AdminStatus(
 // Service derives these fields from the authenticated local pipe client, not MCP input.
 internal sealed record UserSession(string Sid,int SessionId,string LogonSid);
 [JsonConverter(typeof(JsonStringEnumConverter<WorkerAction>))]
-internal enum WorkerAction { poll, heartbeat, complete }
-internal sealed record WorkerRequest(WorkerAction Action,string? LeaseId=null,ExecutionResult? Result=null);
+internal enum WorkerAction { poll, heartbeat, chunk, complete }
+internal sealed record WorkerRequest(WorkerAction Action,string? LeaseId=null,ExecutionResult? Result=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Stream=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? Offset=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Text=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool UploadedOutput=false);
 internal sealed record UserWork(string LeaseId,string JobId,int Step,string Command,int TimeoutSeconds,string Cwd);
 internal sealed record WorkerReply(StatusCode Status,UserWork? Work=null,bool CancelRequested=false);
 

@@ -14,8 +14,10 @@ internal static class SystemSnapshot
     internal static bool Valid(SystemQueryKind kind,int? pid,string? serviceName,int pageSize,int offset,
         SystemEventLogKind? eventLog=null,int? eventId=null,SystemRegistryHive? registryHive=null,
         string? registryPath=null,SystemRegistryView registryView=SystemRegistryView.DEFAULT,
-        bool includeValue=false,string? taskFolder=null,SystemEventProviderFilter? eventProvider=null) =>
+        bool includeValue=false,string? taskFolder=null,SystemEventProviderFilter? eventProvider=null,
+        string? cursor=null) =>
         Enum.IsDefined(kind) && pageSize is >=1 and <=50 && offset is >=0 and <=100000 &&
+        (cursor is null || (kind==SystemQueryKind.EVENT_LOG && offset==0 && cursor.Length is >=1 and <=8192)) &&
         (kind switch
         {
             SystemQueryKind.PROCESSES => NoExtra(eventLog,eventId,registryHive,registryPath,registryView,
@@ -32,16 +34,16 @@ internal static class SystemSnapshot
             SystemQueryKind.EVENT_LOG => pid is null && serviceName is null && eventLog is not null &&
                 Enum.IsDefined(eventLog.Value) && (eventId is null or >=0 and <=65535) &&
                 registryHive is null && registryPath is null && registryView==SystemRegistryView.DEFAULT &&
-                !includeValue && taskFolder is null && offset<=200 &&
+                !includeValue && taskFolder is null &&
                 (eventProvider is null || Enum.IsDefined(eventProvider.Value)),
             SystemQueryKind.REGISTRY => pid is null && serviceName is null && eventLog is null &&
                 eventId is null && registryHive is not null && Enum.IsDefined(registryHive.Value) &&
                 registryPath is { Length: >=1 and <=512 } && !registryPath.Contains('\0') &&
-                Enum.IsDefined(registryView) && taskFolder is null && eventProvider is null && offset<=1000,
+                Enum.IsDefined(registryView) && taskFolder is null && eventProvider is null,
             SystemQueryKind.SCHEDULED_TASKS => pid is null && serviceName is null && eventLog is null &&
                 eventId is null && registryHive is null && registryPath is null &&
                 registryView==SystemRegistryView.DEFAULT && !includeValue &&
-                eventProvider is null && (taskFolder is null || SystemExtraQueries.ValidTaskFolder(taskFolder)) && offset<=1000,
+                eventProvider is null && (taskFolder is null || SystemExtraQueries.ValidTaskFolder(taskFolder)),
             _ => false
         });
 
@@ -58,14 +60,14 @@ internal static class SystemSnapshot
         int pageSize,int offset,CancellationToken ct,SystemEventLogKind? eventLog=null,int? eventId=null,
         SystemRegistryHive? registryHive=null,string? registryPath=null,
         SystemRegistryView registryView=SystemRegistryView.DEFAULT,bool includeValue=false,
-        string? taskFolder=null,SystemEventProviderFilter? eventProvider=null)
+        string? taskFolder=null,SystemEventProviderFilter? eventProvider=null,string? cursor=null)
     {
         var watch=Stopwatch.StartNew();
         var at=DateTimeOffset.UtcNow;
         SystemQueryResult Result(SystemQueryCode code,int? nativeError=null) =>
             new(code,kind,at,NativeError:nativeError,ElapsedMs:watch.ElapsedMilliseconds);
         if(!Valid(kind,pid,serviceName,pageSize,offset,eventLog,eventId,registryHive,registryPath,
-            registryView,includeValue,taskFolder,eventProvider))return Result(SystemQueryCode.INVALID_ARGUMENT);
+            registryView,includeValue,taskFolder,eventProvider,cursor))return Result(SystemQueryCode.INVALID_ARGUMENT);
         if(!OperatingSystem.IsWindows())return Result(SystemQueryCode.UNSUPPORTED_PLATFORM);
         ct.ThrowIfCancellationRequested();
         try
@@ -207,7 +209,7 @@ internal static class SystemSnapshot
                 }
                 case SystemQueryKind.EVENT_LOG:
                     return SystemExtraQueries.Events(kind,at,watch,eventLog!.Value,eventId,
-                        eventProvider,pageSize,offset,ct);
+                        eventProvider,pageSize,offset,ct,cursor);
                 case SystemQueryKind.REGISTRY:
                     return SystemExtraQueries.Registry(kind,at,watch,registryHive!.Value,registryPath!,
                         registryView,includeValue,pageSize,offset,ct);

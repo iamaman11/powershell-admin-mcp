@@ -48,11 +48,11 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                     using var existing = Command("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='jobs'", null);
                     if ((long)existing.ExecuteScalar()! != 0) throw new InvalidOperationException("Unversioned database.");
                 }
-                else if (v is not (2 or 3 or StoreSchema.Current)) throw new InvalidOperationException("Unsupported job store version; offline migration required.");
+                else if (v is not (2 or 3 or 4 or StoreSchema.Current)) throw new InvalidOperationException("Unsupported job store version; offline migration required.");
             }
             using (var pragmas = Command("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;", null))
                 pragmas.ExecuteNonQuery();
-            bool migrating=versionValue is 2 or 3;
+            bool migrating=versionValue is 2 or 3 or 4;
             if(migrating) BackupLegacy(versionValue);
             using var tx = Db.BeginTransaction();
             if(migrating)
@@ -66,7 +66,7 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                   payload_hash TEXT NOT NULL, command_hash TEXT NOT NULL, cwd BLOB NOT NULL,
                   state TEXT NOT NULL CHECK(state IN ('QUEUED','RUNNING','CANCEL_REQUESTED','WAITING_FOR_RESUME','WAITING_FOR_REBOOT','COMPLETED','FAILED','CANCELLED','NEEDS_RECONCILIATION','RECONCILED')),
                   created_utc TEXT NOT NULL, updated_utc TEXT NOT NULL,
-                  completed_steps INTEGER NOT NULL DEFAULT 0, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 1 AND 8),
+                  completed_steps INTEGER NOT NULL DEFAULT 0, step_count INTEGER NOT NULL CHECK(step_count BETWEEN 1 AND 32),
                   reboot_stamp TEXT, reboot_evidence TEXT, reconciliation BLOB, history_pruned_utc TEXT,
                   user_sid TEXT, user_session INTEGER, user_logon_sid TEXT, resource_key TEXT,
                   CHECK((user_sid IS NULL AND user_session IS NULL AND user_logon_sid IS NULL) OR
@@ -76,8 +76,8 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                   CHECK(history_pruned_utc IS NULL OR state IN ('COMPLETED','FAILED','CANCELLED','RECONCILED')));
                 CREATE TABLE IF NOT EXISTS job_steps(
                   job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
-                  step_index INTEGER NOT NULL CHECK(step_index BETWEEN 1 AND 8),
-                  command BLOB, timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 1 AND 3600),
+                  step_index INTEGER NOT NULL CHECK(step_index BETWEEN 1 AND 32),
+                  command BLOB, timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds BETWEEN 1 AND 86400),
                   pause_after INTEGER NOT NULL CHECK(pause_after IN (0,1)), result BLOB,
                   reboot_after INTEGER NOT NULL DEFAULT 0 CHECK(reboot_after IN (0,1)),
                   PRIMARY KEY(job_id,step_index));
@@ -96,9 +96,29 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                 """,tx))schema.ExecuteNonQuery();
             if(migrating)
             {
-                string boot=versionValue==3?",reboot_stamp,reboot_evidence":"";
-                string stepBoot=versionValue==3?",reboot_after":"";
-                using var migration=Command($"""
+                if(versionValue==4)
+                {
+                    // v4 already contains USER ownership, checkpoints, audit,
+                    // and resource keys. Preserve every column exactly.
+                    using var copy=Command("""
+                        INSERT INTO jobs(seq,job_id,op_key,payload_hash,command_hash,cwd,state,created_utc,updated_utc,
+                          completed_steps,step_count,reboot_stamp,reboot_evidence,reconciliation,history_pruned_utc,
+                          user_sid,user_session,user_logon_sid,resource_key)
+                        SELECT seq,job_id,op_key,payload_hash,command_hash,cwd,state,created_utc,updated_utc,
+                          completed_steps,step_count,reboot_stamp,reboot_evidence,reconciliation,history_pruned_utc,
+                          user_sid,user_session,user_logon_sid,resource_key FROM jobs_legacy;
+                        INSERT INTO job_steps(job_id,step_index,command,timeout_seconds,pause_after,result,reboot_after)
+                        SELECT job_id,step_index,command,timeout_seconds,pause_after,result,reboot_after FROM job_steps_legacy;
+                        DROP TABLE job_steps_legacy;
+                        DROP TABLE jobs_legacy;
+                        """,tx);
+                    copy.ExecuteNonQuery();
+                }
+                else
+                {
+                    string boot=versionValue==3?",reboot_stamp,reboot_evidence":"";
+                    string stepBoot=versionValue==3?",reboot_after":"";
+                    using var migration=Command($"""
                     INSERT INTO jobs(seq,job_id,op_key,payload_hash,command_hash,cwd,state,created_utc,updated_utc,completed_steps,step_count{boot})
                     SELECT seq,job_id,op_key,payload_hash,command_hash,cwd,state,created_utc,updated_utc,completed_steps,step_count{boot} FROM jobs_legacy;
                     INSERT INTO job_steps(job_id,step_index,command,timeout_seconds,pause_after,result{stepBoot})
@@ -106,9 +126,18 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                     DROP TABLE job_steps_legacy;
                     DROP TABLE jobs_legacy;
                     """,tx);
-                migration.ExecuteNonQuery();
-                using var exclusive=Command("UPDATE jobs SET resource_key='*' WHERE EXISTS(SELECT 1 FROM job_steps s WHERE s.job_id=jobs.job_id AND s.reboot_after=1)",tx);
-                exclusive.ExecuteNonQuery();
+                    migration.ExecuteNonQuery();
+                    using var exclusive=Command("UPDATE jobs SET resource_key='*' WHERE EXISTS(SELECT 1 FROM job_steps s WHERE s.job_id=jobs.job_id AND s.reboot_after=1)",tx);
+                    exclusive.ExecuteNonQuery();
+                }
+                // Renamed legacy tables can temporarily retain the old index
+                // names, so the IF NOT EXISTS statements above may be skipped.
+                // Recreate indexes after the old tables have been dropped.
+                using var indexes=Command("""
+                    CREATE INDEX IF NOT EXISTS ix_jobs_state_seq ON jobs(state,seq);
+                    CREATE INDEX IF NOT EXISTS ix_jobs_detail_retention ON jobs(updated_utc,seq) WHERE history_pruned_utc IS NULL;
+                    """,tx);
+                indexes.ExecuteNonQuery();
             }
             using(var check=Command("PRAGMA foreign_key_check",tx))
             using(var rows=check.ExecuteReader())
@@ -278,6 +307,9 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
         if (request.Action is not {} action || !Enum.IsDefined(action) ||
             request.Key is {Length:0 or >100} || request.JobId is {Length:0 or >64} ||
             (request.StepIndex is not null && action != JobAction.logs) ||
+            ((request.StdoutOffset is not null || request.StderrOffset is not null || request.OutputPageChars is not null) && action != JobAction.logs) ||
+            request.StdoutOffset is <0 or >PowerShellRunner.OutputLimit || request.StderrOffset is <0 or >PowerShellRunner.OutputLimit ||
+            request.OutputPageChars is <1 or >PowerShellRunner.OutputPageChars ||
             (request.ExpectedCompletedSteps is not null && action != JobAction.resume) ||
             ((request.StateFilter is not null || request.PageSize is not null || request.BeforeSeq is not null) && action != JobAction.list) ||
             (request.StateFilter is {} filter && !Enum.IsDefined(filter)) || request.PageSize is <1 or >100 || request.BeforeSeq is <1 ||
@@ -298,9 +330,7 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                     (request.Command is null) == (request.Steps is null))
                     return Reply(StatusCode.INVALID_ARGUMENT);
                 JobStep[] steps = request.Steps ?? [new(request.Command!, request.TimeoutSeconds)];
-                if (steps.Length is <1 or >8 || steps.Any(s => s is null || s.Command is not {Length:>0 and <=12000} ||
-                     s.TimeoutSeconds is <1 or >3600) || steps.Sum(s => s.Command.Length) > 48000 ||
-                     !ValidBoundaries(steps))
+                if (!JobLimits.ValidSteps(steps))
                     return Reply(StatusCode.INVALID_ARGUMENT);
                 var context=request.ExecutionContext??CommandContext.SYSTEM; // legacy internal request
                 if(context is not (CommandContext.SYSTEM or CommandContext.USER))return Reply(StatusCode.INVALID_ARGUMENT);
@@ -443,6 +473,19 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                 var execution = row.IsDBNull(0)?null:(JsonSerializer.Deserialize<ExecutionResult>(
                     JobDataProtection.Open((byte[])row.GetValue(0),job.JobId,Field(index,"result")),PipeWire.Json)
                     ??throw new InvalidOperationException("Missing execution result."));
+                if(execution is not null)
+                {
+                    int startOut=request.StdoutOffset??0,startErr=request.StderrOffset??0;
+                    if(startOut>execution.Stdout.Length || startErr>execution.Stderr.Length)
+                        return Reply(StatusCode.INVALID_ARGUMENT,job);
+                    int size=request.OutputPageChars??PowerShellRunner.OutputPageChars;
+                    string stdout=execution.Stdout.Substring(startOut,Math.Min(size,execution.Stdout.Length-startOut));
+                    string stderr=execution.Stderr.Substring(startErr,Math.Min(size,execution.Stderr.Length-startErr));
+                    execution=execution with {Stdout=stdout,Stderr=stderr,
+                        StdoutTotalChars=execution.Stdout.Length,StderrTotalChars=execution.Stderr.Length,
+                        StdoutNextOffset=startOut+stdout.Length<execution.Stdout.Length?startOut+stdout.Length:null,
+                        StderrNextOffset=startErr+stderr.Length<execution.Stderr.Length?startErr+stderr.Length:null};
+                }
                 if(request.IncludeInterruptedCommand && !unresolved)return Reply(StatusCode.INVALID_ARGUMENT,job);
                 bool? sourceAvailable=unresolved?!row.IsDBNull(1):null;
                 string? source=request.IncludeInterruptedCommand && sourceAvailable==true?
@@ -639,7 +682,11 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
         }
     }
 
-    private sealed record Work(string Id,int Index,int Count,string Script,int Timeout,string Cwd,bool PauseAfter,bool RebootAfter,CancellationTokenSource Cancel,UserSession? Owner,long QueueWaitMs,string StartedUtc,string? ResourceKey);
+    private sealed record Work(string Id,int Index,int Count,string Script,int Timeout,string Cwd,bool PauseAfter,bool RebootAfter,CancellationTokenSource Cancel,UserSession? Owner,long QueueWaitMs,string StartedUtc,string? ResourceKey)
+    {
+        internal readonly StringBuilder StdoutUpload=new();
+        internal readonly StringBuilder StderrUpload=new();
+    }
     private sealed record UserLease(string Id,Work Work,long Expires);
     private UserSession? ReadOwner(string id,SqliteTransaction tx)
     {
@@ -729,7 +776,8 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                 workers.Remove(old);
             if(request.Action==WorkerAction.poll)
             {
-                if(request.LeaseId is not null || request.Result is not null)return new(StatusCode.INVALID_ARGUMENT);
+                if(request.LeaseId is not null || request.Result is not null || request.Stream is not null || request.Offset is not null || request.Text is not null || request.UploadedOutput)
+                    return new(StatusCode.INVALID_ARGUMENT);
                 workers[user]=now;
                 var work=Take(CancellationToken.None,user);
                 if(work is null)return new(StatusCode.OK);
@@ -745,15 +793,36 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                 leases[current.Id]=current with {Expires=now+LeaseMs};
                 return new(StatusCode.OK,CancelRequested:current.Work.Cancel.IsCancellationRequested);
             }
+            if(request.Action==WorkerAction.chunk)
+            {
+                if(request.Result is not null || request.UploadedOutput || request.Stream is not ("stdout" or "stderr") ||
+                    request.Offset is not int offset || offset<0 || request.Text is not {Length:>0 and <=PowerShellRunner.OutputPageChars} chunk)
+                    return new(StatusCode.INVALID_ARGUMENT);
+                var destination=request.Stream=="stdout"?current.Work.StdoutUpload:current.Work.StderrUpload;
+                if(offset==destination.Length && destination.Length+chunk.Length<=PowerShellRunner.OutputLimit)
+                    destination.Append(chunk);
+                else if(offset<destination.Length && offset+chunk.Length<=destination.Length &&
+                    destination.ToString(offset,chunk.Length)==chunk)
+                { /* Idempotent retry following an ambiguous IPC ACK. */ }
+                else return new(StatusCode.CONFLICT);
+                workers[user]=now;
+                leases[current.Id]=current with {Expires=now+LeaseMs};
+                return new(StatusCode.OK);
+            }
             if(request.Action!=WorkerAction.complete || request.Result is not {} result ||
                 result.CommandSha256!=Hash(current.Work.Script) || result.ElapsedMs<0 ||
                 result.Stdout is null || result.Stderr is null || result.Stdout.Length>PowerShellRunner.OutputLimit || result.Stderr.Length>PowerShellRunner.OutputLimit ||
+                (request.UploadedOutput && (result.Stdout.Length!=0 || result.Stderr.Length!=0 ||
+                    current.Work.StdoutUpload.Length+current.Work.StderrUpload.Length==0)) ||
+                (!request.UploadedOutput && (current.Work.StdoutUpload.Length!=0 || current.Work.StderrUpload.Length!=0)) ||
                 (result.Status==ExecutionState.COMPLETED && result.ExitCode!=0) ||
                 result.Status is not (ExecutionState.COMPLETED or ExecutionState.COMMAND_ERROR or ExecutionState.INVALID_ARGUMENT
                     or ExecutionState.POWERSHELL_NOT_FOUND or ExecutionState.EXECUTION_FAILED or ExecutionState.TIMEOUT_BEFORE_EXECUTION
                     or ExecutionState.CANCELLED_BEFORE_EXECUTION or ExecutionState.TIMEOUT_UNKNOWN_EFFECT
                     or ExecutionState.CANCELLED_UNKNOWN_EFFECT or ExecutionState.OUTPUT_INCOMPLETE))
                 return new(StatusCode.INVALID_ARGUMENT);
+            if(request.UploadedOutput)
+                result=result with {Stdout=current.Work.StdoutUpload.ToString(),Stderr=current.Work.StderrUpload.ToString()};
             workers[user]=now;
             CompleteWork(current.Work,result,null);
             return new(StatusCode.OK);

@@ -59,7 +59,7 @@ function Read-Manifest($dir){
     $hasPin=$m.files -is [Collections.IDictionary] -and $m.files.Contains('native/installer/VendorLock.Generated.ps1')
     if(($hasPin -and -not $m.Contains('vendor_zip_sha256')) -or
        ($m.Contains('vendor_zip_sha256') -and $m.vendor_zip_sha256 -cne $VendorLockZipSha256)){throw 'VENDOR_ZIP_LOCK_MISMATCH'}
-    if($m.Contains('store_schema') -and $m.store_schema -notin @(2,3,4)){throw 'MANIFEST_STORE_SCHEMA_INVALID'}
+    if($m.Contains('store_schema') -and $m.store_schema -notin @(2,3,4,5)){throw 'MANIFEST_STORE_SCHEMA_INVALID'}
     if($m.files.Count -lt 3 -or $m.files.Count -gt 2000){throw 'MANIFEST_SIZE_INVALID'}
     $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach($name in $m.files.Keys){
@@ -228,7 +228,7 @@ if($Action -eq 'Rollback'){
         if(Test-Path -LiteralPath $dbRoot){
             Assert-Protected $dbRoot
             $current=Read-Manifest $root
-            if(-not $current.Contains('store_schema') -or $current.store_schema -notin @(3,4)){throw 'ROLLBACK_READER_UNPROVEN'}
+            if(-not $current.Contains('store_schema') -or $current.store_schema -notin @(3,4,5)){throw 'ROLLBACK_READER_UNPROVEN'}
             $targetSchema=$null
             if(Test-Path -LiteralPath (Join-Path $backup 'manifest.json')){
                 $old=Read-Manifest $backup
@@ -304,13 +304,13 @@ try{
     }
     $pendingBackup=Join-Path $root '.rollback'
     if((Test-Path -LiteralPath $pendingBackup) -and -not $ReplaceUnaccepted){throw 'UNACCEPTED_PREVIOUS_INSTALLATION'}
-    if(-not $m.Contains('store_schema') -or $m.store_schema -ne 4){throw 'PACKAGE_STORE_SCHEMA_REQUIRED'}
+    if(-not $m.Contains('store_schema') -or $m.store_schema -ne 5){throw 'PACKAGE_STORE_SCHEMA_REQUIRED'}
     Assert-StoreCompatible (Join-Path $incoming 'native\WindowsAdminMCP.exe') ([int]$m.store_schema)
     # Forward repair of a failed trial must not require false acceptance or a
     # schema downgrade. Retain its older file backup; never touch the database.
     $archivedPending=$null
     if(Test-Path -LiteralPath $pendingBackup){
-        if(-not $old -or -not $old.Contains('store_schema') -or $old.store_schema -ne 4){throw 'TRIAL_REPAIR_REQUIRES_SCHEMA4_CANDIDATE'}
+        if(-not $old -or -not $old.Contains('store_schema') -or $old.store_schema -notin @(4,5)){throw 'TRIAL_REPAIR_REQUIRES_SCHEMA4_OR_5_CANDIDATE'}
         Assert-Protected $pendingBackup
         Assert-NativeSwapTree $pendingBackup
         $null=Get-NativeSwapJournal $root

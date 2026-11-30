@@ -214,7 +214,7 @@ function Assert-IdleStore($report){
 }
 function Assert-ValidStore($report){
     if($null -eq $report.service -or $report.service.status -ne 'OK' -or
-        $null -eq $report.store -or $report.store.schemaVersion -ne 4){throw 'UPDATE_STORE_UNCONFIRMED'}
+        $null -eq $report.store -or $report.store.schemaVersion -notin @(4,5)){throw 'UPDATE_STORE_UNCONFIRMED'}
 }
 function Extract-VerifiedDrainTool([string]$package,[string]$destination){
     # Extract only the native publish directory from an already verified CI
@@ -637,7 +637,7 @@ try{
         $priorPath=Join-Path $root '.rollback\manifest.json'
         if(-not(Test-Path -LiteralPath $priorPath -PathType Leaf)){throw 'UPDATE_ROLLBACK_TARGET_UNPROVEN'}
         $prior=Get-Content -LiteralPath $priorPath -Raw|ConvertFrom-Json -AsHashtable
-        if($prior['store_schema'] -ne 4 -or $prior['commit'] -cnotmatch '^[a-f0-9]{40}$'){
+        if($prior['store_schema'] -notin @(4,5) -or $prior['commit'] -cnotmatch '^[a-f0-9]{40}$'){
             throw 'UPDATE_ROLLBACK_TARGET_UNPROVEN'
         }
         Assert-InstalledRollbackTarget $PSScriptRoot $root $installed $prior
@@ -725,13 +725,15 @@ try{
     $startupState=& $startup -Action Status|ConvertFrom-Json
     if($Action -eq 'update' -and -not $startupState.startup_ready){throw 'UPDATE_STARTUP_DURABILITY_READBACK_FAILED'}
     $ready=$false
-    if($after.tun -eq 'READY'){
+    $configuredProfiles=@(& $startup -Action Profiles|ConvertFrom-Json)
+    $needsInternet=@($configuredProfiles|Where-Object {$_.network_mode -eq 'INTERNET'}).Count -gt 0
+    if($after.tun -eq 'READY' -or -not $needsInternet){
         $clock=[Diagnostics.Stopwatch]::StartNew()
         do{
             try{
                 $state=& $startup -Action Status|ConvertFrom-Json
                 $v=@($state.tunnel_instances)
-                $profiles=@(& $startup -Action Profiles|ConvertFrom-Json)
+                $profiles=$configuredProfiles
                 if($state.task -eq 'Running' -and $v.Count -eq $profiles.Count -and $profiles.Count -gt 0 -and
                     @($v|Where-Object {$_.ExecutablePath -ine (Join-Path $root 'client\tunnel-client-runtime.exe')}).Count -eq 0){
                     $used=@{};$allReady=$true
@@ -764,7 +766,7 @@ try{
             local_ready=$ready}|ConvertTo-Json -Compress
         return
     }
-    $trialStatus=if($ready){'TRIAL_LOCAL_READY'}elseif($after.tun -ne 'READY'){'TRIAL_WAITING_FOR_TUN'}else{'TRIAL_NOT_READY'}
+    $trialStatus=if($ready){'TRIAL_LOCAL_READY'}elseif($needsInternet -and $after.tun -ne 'READY'){'TRIAL_WAITING_FOR_TUN'}else{'TRIAL_NOT_READY'}
     $stage=$trialStatus.ToLowerInvariant()
     Write-OperatorStage 'COMPLETED'
     [pscustomobject]@{status=$trialStatus;commit=$current.commit;tun=$after.tun;local_ready=$ready;

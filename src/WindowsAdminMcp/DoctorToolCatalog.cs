@@ -67,7 +67,7 @@ internal static class DoctorCatalog
     }
 
     internal static bool IsComplete(DoctorToolCatalog observed) =>
-        observed.ToolCount == ExpectedNames.Length && observed.StructuredToolCount == 23 &&
+        observed.ToolCount == ExpectedNames.Length && observed.StructuredToolCount == 24 &&
         observed.NativeDtoResultCount == 22 &&
         observed.ToolNames.SequenceEqual(ExpectedNames, StringComparer.Ordinal) &&
         RegisteredTypes.All(type => type.GetCustomAttributesData().Any(a =>

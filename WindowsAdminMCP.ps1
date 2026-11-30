@@ -8,7 +8,8 @@ param(
  [string]$EvidencePath,
  [switch]$RemoteAcceptanceConfirmed,
  [ValidatePattern('^tunnel_[a-f0-9]{32}$')][string]$TunnelId,
- [ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')][string]$ProfileId
+ [ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')][string]$ProfileId,
+ [ValidateSet('STANDARD','INTERNET')][string]$NetworkMode
 )
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:ProgramFiles 'WindowsAdminMCP'
@@ -64,9 +65,11 @@ function Read-TunnelProfile([string]$path,[string]$id){
   $p=[Text.Encoding]::UTF8.GetString($bytes)|ConvertFrom-Json
   $profile=if($p.profile_id){[string]$p.profile_id}else{'primary'}
   $port=if($p.health_port){[int]$p.health_port}else{8080}
+  $mode=if($p.network_mode){[string]$p.network_mode}else{'INTERNET'}
   if($p.version -ne 1 -or $p.tunnel_id -cnotmatch '^tunnel_[a-f0-9]{32}$' -or
-      $profile -cne $id -or $port -lt 1024 -or $port -gt 65535){throw 'INVALID_TUNNEL_PROFILE'}
-  return [pscustomobject]@{profile_id=$id;tunnel_id=[string]$p.tunnel_id;health_port=$port}
+      $profile -cne $id -or $port -lt 1024 -or $port -gt 65535 -or
+      $mode -cnotin @('STANDARD','INTERNET')){throw 'INVALID_TUNNEL_PROFILE'}
+  return [pscustomobject]@{profile_id=$id;tunnel_id=[string]$p.tunnel_id;health_port=$port;network_mode=$mode}
  }finally{[Security.Cryptography.CryptographicOperations]::ZeroMemory($bytes)}
 }
 function Get-ConfiguredProfiles([switch]$IncludeDisabled){
@@ -86,13 +89,13 @@ function Get-ConfiguredProfiles([switch]$IncludeDisabled){
  }
  return @($items)
 }
-function Save-TunnelProfile([string]$id,[string]$target,[string]$tunnel,[int]$port,[bool]$replace){
+function Save-TunnelProfile([string]$id,[string]$target,[string]$tunnel,[int]$port,[bool]$replace,[string]$mode){
  Assert-LocalConsole
  $secure=Read-Host "Runtime API key for $id (encrypted locally)" -AsSecureString
  $cred=[pscredential]::new('runtime',$secure)
  $key=$cred.GetNetworkCredential().Password
  if([string]::IsNullOrWhiteSpace($key)){throw 'EMPTY_RUNTIME_API_KEY'}
- $json=[pscustomobject]@{version=1;tunnel_id=$tunnel;runtime_key=$key;profile_id=$id;health_port=$port}|ConvertTo-Json -Compress
+ $json=[pscustomobject]@{version=1;tunnel_id=$tunnel;runtime_key=$key;profile_id=$id;health_port=$port;network_mode=$mode}|ConvertTo-Json -Compress
  $bytes=[Text.Encoding]::UTF8.GetBytes($json)
  try{
   $protected=[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::LocalMachine)
@@ -187,7 +190,8 @@ switch($Action){
   if(-not $tunnel){throw 'TUNNEL_ID_AUTODISCOVERY_FAILED: no running tunnel or protected backup containing a usable ID'}
   if($tunnel -cnotmatch '^tunnel_[0-9a-f]{32}$'){throw 'INVALID_TUNNEL_ID'}
   if(@(Get-ConfiguredProfiles -IncludeDisabled|Where-Object {$_.profile_id -ne 'primary' -and $_.tunnel_id -ceq $tunnel}).Count){throw 'DUPLICATE_TUNNEL_ID'}
-  Save-TunnelProfile 'primary' $credential $tunnel 8080 $true
+  $mode=if($NetworkMode){$NetworkMode}elseif(Test-Path -LiteralPath $credential -PathType Leaf){(Read-TunnelProfile $credential 'primary').network_mode}else{'INTERNET'}
+  Save-TunnelProfile 'primary' $credential $tunnel 8080 $true $mode
   Write-Host 'CREDENTIAL_CONFIGURED=PASS (encrypted locally; no further key prompts)'
   break
  }
@@ -202,7 +206,7 @@ switch($Action){
   while($port -le 65535 -and ($ports -contains $port -or @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count)){ $port++ }
   if($port -gt 65535){throw 'NO_HEALTH_PORT_AVAILABLE'}
   $path=Join-Path $profileRoot ($ProfileId+'.dpapi')
-  Save-TunnelProfile $ProfileId $path $TunnelId $port $false
+  Save-TunnelProfile $ProfileId $path $TunnelId $port $false $(if($NetworkMode){$NetworkMode}else{'INTERNET'})
   Write-Host "TUNNEL_ADDED profile=$ProfileId health_port=$port (supervisor detects change automatically)"
   break
  }
@@ -214,7 +218,7 @@ switch($Action){
   $old=Read-TunnelProfile $path $ProfileId
   $tunnel=if($TunnelId){$TunnelId}else{$old.tunnel_id}
   if(@(Get-ConfiguredProfiles -IncludeDisabled|Where-Object {$_.profile_id -cne $ProfileId -and $_.tunnel_id -ceq $tunnel}).Count){throw 'DUPLICATE_TUNNEL_ID'}
-  Save-TunnelProfile $ProfileId $path $tunnel $old.health_port $true
+  Save-TunnelProfile $ProfileId $path $tunnel $old.health_port $true $(if($NetworkMode){$NetworkMode}else{$old.network_mode})
   Write-Host "TUNNEL_CREDENTIAL_ROTATED profile=$ProfileId (peer tunnels unchanged)"
   break
  }

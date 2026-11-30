@@ -386,7 +386,7 @@ try{
                 $candidateSaved.stderr.Length -eq 16000 -and -not $candidateSaved.output_truncated) 'h1.candidate_durable_result_written'
         }finally{Stop-Service WindowsAdminMCP}
         # Negative metadata fixture: target claims schema 2, current SQLite
-        # is really schema 4. No old executable or DB is actually restored.
+        # is now schema 5. No old executable or DB is actually restored.
         $priorManifest=Join-Path $root '.rollback\manifest.json'
         $original=[IO.File]::ReadAllText($priorManifest)
         try{
@@ -397,37 +397,16 @@ try{
             try{& $installer -Action Rollback|Out-Null}catch{if($_.Exception.Message -eq 'STORE_SCHEMA_DOWNGRADE_FORBIDDEN'){$blocked=$true}else{throw}}
             Check ($blocked -and (Test-Path (Join-Path $root '.rollback')) -and (Test-Path (Join-Path $root 'native\upgrade-fixture.txt'))) 'r6.actual_installer_blocks_schema_downgrade'
         }finally{[IO.File]::WriteAllText($priorManifest,$original)}
-        $restored=& $installer -Action Rollback|ConvertFrom-Json
-        Check ($restored.status -eq 'ROLLED_BACK_OFFLINE' -and -not(Test-Path (Join-Path $root 'native\upgrade-fixture.txt'))) 'r6.actual_compatible_package_rollback'
+        $blocked=$false
+        try{& $installer -Action Rollback|Out-Null}catch{if($_.Exception.Message -eq 'STORE_SCHEMA_DOWNGRADE_FORBIDDEN'){$blocked=$true}else{throw}}
+        Check ($blocked -and (Test-Path (Join-Path $root '.rollback')) -and
+            (Test-Path (Join-Path $root 'native\upgrade-fixture.txt'))) 'issue129.schema5_blocks_legacy_schema4_rollback'
         $read=Read-SavedJob
-        Check ($read.status -eq 'OK' -and $read.job.job_id -eq $saved.job_id -and $read.job.execution.stdout.Trim() -ceq 'upgrade-preserved') 'r6.job_preserved_after_rollback'
-        Start-Service WindowsAdminMCP
-        try{
-            $crossVersion=With-Client {
-                param($p)
-                $clock=[Diagnostics.Stopwatch]::StartNew()
-                do{
-                    $s=Call-Tool $p 1 'powershell_status' @{}
-                    if($s.status -eq 'OK'){break}
-                    Start-Sleep -Milliseconds 100
-                }while($clock.Elapsed.TotalSeconds -lt 10)
-                if($s.status -ne 'OK'){throw 'SERVICE_NOT_READY'}
-                Check ($s.versions.informational_version.EndsWith('+'+$legacyCommit)) 'h1.actual_rollback_legacy_binary'
-                Call-Tool $p 2 'powershell_job' @{action='logs';job_id=$candidateSaved.job_id}
-            }
-            Check ($crossVersion.status -eq 'OK' -and $crossVersion.job.job_id -eq $candidateSaved.job_id -and
-                $crossVersion.job.execution.stdout -ceq $candidateSaved.stdout -and
-                $crossVersion.job.execution.stderr -ceq $candidateSaved.stderr -and
-                $crossVersion.job.execution.audit_persisted) 'h1.legacy_reads_actual_candidate_result'
-        }finally{Stop-Service WindowsAdminMCP}
-        $prepared=& $installer -Action Prepare -ExpectedCommit $baseline.commit|ConvertFrom-Json
-        # This is the exact historical package after rollback: its installed
-        # NativeStartup.ps1 still implements demand-only Prepare.
-        Check ($prepared.status -eq 'TRIAL_PREPARED' -and -not $prepared.logon_enabled -and
-            $prepared.service_start -eq 'Manual' -and -not $prepared.rollback_retained) 'r6.restored_baseline_reprepare'
-        $null=& $installer -Action Maintenance -ExpectedCommit $baseline.commit
-        $null=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $newDigest -ExpectedCommit $candidateCommit
-        # A failed schema-4 trial can be repaired forward without falsely Accepting it.
+        Check ($read.status -eq 'OK' -and $read.job.job_id -eq $saved.job_id -and
+            $read.job.execution.stdout.Trim() -ceq 'upgrade-preserved') 'issue129.schema5_job_preserved_after_blocked_rollback'
+        $null=& $installer -Action Prepare -ExpectedCommit $candidateCommit
+        $null=& $installer -Action Maintenance -ExpectedCommit $candidateCommit
+        # A failed schema-5 trial can be repaired forward without falsely Accepting it.
         $manifest.commit='2222222222222222222222222222222222222222'
         [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5))
         Remove-Item -LiteralPath $replacementZip

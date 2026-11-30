@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using System.ComponentModel.DataAnnotations;
 
 [JsonConverter(typeof(JsonStringEnumConverter<JobAction>))]
 public enum JobAction { submit, status, list, logs, cancel, resume, reconcile, prune }
@@ -24,8 +25,8 @@ public sealed record ReconciliationRecord(
     [property:JsonPropertyName("correlation_id")] string CorrelationId);
 
 public sealed record JobStep(
-    [property:JsonPropertyName("command")] string Command,
-    [property:JsonPropertyName("timeout_seconds")] int TimeoutSeconds=30,
+    [property:JsonPropertyName("command"),StringLength(JobLimits.MaxCommandChars,MinimumLength=1)] string Command,
+    [property:JsonPropertyName("timeout_seconds"),Range(1,JobLimits.MaxTimeoutSeconds)] int TimeoutSeconds=30,
     [property:JsonPropertyName("pause_after")] bool PauseAfter=false,
     [property:JsonPropertyName("reboot_after"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool RebootAfter=false,
     [property:JsonPropertyName("verify_after_reboot"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool VerifyAfterReboot=false);

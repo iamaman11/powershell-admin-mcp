@@ -288,8 +288,17 @@ await ChromeAcceptanceFixture.RunAsync();
             eventProvider:SystemEventProviderFilter.APPLICATION_ERROR) &&
         !SystemSnapshot.Valid(SystemQueryKind.EVENT_LOG,null,null,5,0,
             eventLog:SystemEventLogKind.APPLICATION,eventProvider:(SystemEventProviderFilter)999) &&
-        !SystemSnapshot.Valid(SystemQueryKind.REGISTRY,null,null,5,1001,
-            registryHive:SystemRegistryHive.LOCAL_MACHINE,registryPath:@"SOFTWARE"),
+        SystemSnapshot.Valid(SystemQueryKind.EVENT_LOG,null,null,50,250,
+            eventLog:SystemEventLogKind.SYSTEM) &&
+        SystemSnapshot.Valid(SystemQueryKind.REGISTRY,null,null,50,1050,
+            registryHive:SystemRegistryHive.LOCAL_MACHINE,registryPath:@"SOFTWARE") &&
+        SystemSnapshot.Valid(SystemQueryKind.SCHEDULED_TASKS,null,null,50,1050,taskFolder:@"\") &&
+        SystemSnapshot.Valid(SystemQueryKind.EVENT_LOG,null,null,50,0,
+            eventLog:SystemEventLogKind.SYSTEM,cursor:"opaque") &&
+        !SystemSnapshot.Valid(SystemQueryKind.EVENT_LOG,null,null,50,50,
+            eventLog:SystemEventLogKind.SYSTEM,cursor:"opaque") &&
+        !SystemSnapshot.Valid(SystemQueryKind.REGISTRY,null,null,50,0,
+            registryHive:SystemRegistryHive.LOCAL_MACHINE,registryPath:@"SOFTWARE",cursor:"opaque"),
         "issue72.system_query_windows_diagnostic_variant_validation");
     var eventLog=SystemSnapshot.Observe(SystemQueryKind.EVENT_LOG,null,null,5,0,
         CancellationToken.None,eventLog:SystemEventLogKind.APPLICATION);
@@ -979,7 +988,7 @@ var doctorStatus = new AdminStatus(StatusCode.OK, "ci", Diagnostics: doctorSnaps
 var doctorWire = System.Text.Json.JsonSerializer.Serialize(doctorStatus, PipeWire.Json);
 Check(System.Text.Json.JsonSerializer.Deserialize<AdminStatus>(doctorWire, PipeWire.Json)?.Diagnostics is
     { Status: DoctorState.DEGRADED, ReconciliationCount: 17, LocalOperationalReady: true,
-      RollbackPending: true, ToolCatalog: { ToolCount: 24, StructuredToolCount: 23,
+      RollbackPending: true, ToolCatalog: { ToolCount: 24, StructuredToolCount: 24,
           NativeDtoResultCount: 22 },
       Checks: [{ Reason: DoctorReason.RECONCILIATION_REQUIRED }] } &&
     !System.Text.Json.JsonSerializer.Serialize(new AdminStatus(StatusCode.OK, "ci"), PipeWire.Json)
@@ -3206,10 +3215,10 @@ Check(warning.Status == ExecutionState.COMPLETED && warning.Warnings?.Contains("
     warning.Stdout.Trim() == "after", "r2.warning_stream");
 var nonTerminating = await Run("Write-Error 'expected error' -ErrorAction Continue; Write-Output 'after'");
 Check(nonTerminating.Status == ExecutionState.COMMAND_ERROR && nonTerminating.Stderr.Contains("expected error"), "r2.nonterminating_error");
-var large = await Run("[Console]::Out.Write(('a' * 100000)); [Console]::Error.Write(('b' * 100000))");
-Check(large.Status == ExecutionState.COMPLETED && large.OutputTruncated && large.Stdout.Length == 16000 &&
-    large.Stderr.Length == PowerShellRunner.OutputLimit, "r2.bounded_concurrent_drain");
-foreach(int count in new[]{15998,15999,16000,30000})
+var large = await Run("[Console]::Out.Write(('a' * 1048576)); [Console]::Error.Write(('b' * 1048576))");
+Check(large.Status == ExecutionState.COMPLETED && !large.OutputTruncated && large.Stdout.Length == PowerShellRunner.OutputLimit &&
+    large.Stderr.Length == PowerShellRunner.OutputLimit, "r2.full_megabyte_per_stream");
+foreach(int count in new[]{15998,15999,16000,30000,PowerShellRunner.OutputLimit+100})
 {
     var boundary=await Run($"[Console]::Error.Write(('e'*{count})); Write-Output 'boundary'");
     Check(boundary.Status==ExecutionState.COMPLETED &&
@@ -3218,13 +3227,13 @@ foreach(int count in new[]{15998,15999,16000,30000})
         $"h1.stderr_exact_boundary_{count}");
 }
 var lf=await Run("for($i=0;$i -lt 8000;$i++){[Console]::Error.Write(\"e+`n\")}");
-Check(lf.Status==ExecutionState.COMPLETED && lf.Stderr.Length==PowerShellRunner.OutputLimit &&
-    lf.Stderr==string.Concat(Enumerable.Repeat("e+",5333).Select(value=>value+"\n"))+"e" &&
-    lf.OutputTruncated,"h1.lf_stream_never_expands");
-var unicodeBoundary=await Run("[Console]::Error.Write(('e'*15999)+'🚀')");
-Check(unicodeBoundary.Status==ExecutionState.COMPLETED && unicodeBoundary.Stderr==new string('e',15999) &&
+Check(lf.Status==ExecutionState.COMPLETED && lf.Stderr.Length==24000 &&
+    lf.Stderr==string.Concat(Enumerable.Repeat("e+\n",8000)) &&
+    !lf.OutputTruncated,"h1.lf_stream_never_expands");
+var unicodeBoundary=await Run("[Console]::Error.Write(('e'*1048575)+'🚀')");
+Check(unicodeBoundary.Status==ExecutionState.COMPLETED && unicodeBoundary.Stderr==new string('e',1048575) &&
     unicodeBoundary.OutputTruncated,"h1.stderr_surrogate_safe_boundary");
-var mixedWarnings=await Run("Write-Warning 'fixture'; [Console]::Error.Write(('e'*30000))");
+var mixedWarnings=await Run("Write-Warning 'fixture'; [Console]::Error.Write(('e'*1048676))");
 Check(mixedWarnings.Status==ExecutionState.COMPLETED && mixedWarnings.Warnings?.Contains("fixture")==true &&
     mixedWarnings.Stderr.Length<PowerShellRunner.OutputLimit && mixedWarnings.OutputTruncated,
     "h1.warning_filter_preserves_capture_bound");
@@ -3299,8 +3308,15 @@ using(var oldCredential=System.Text.Json.JsonDocument.Parse("""{"version":1,"tun
 {
     var legacy=System.Text.Json.JsonSerializer.Deserialize<TunnelHost.Credential>(oldCredential.RootElement.GetRawText());
     Check(legacy is not null && TunnelHost.Valid(legacy) && legacy.ProfileId==TunnelProfiles.Primary &&
-        legacy.HealthPort==8080,"m03.legacy_primary_credential_compatible");
+        legacy.HealthPort==8080 && legacy.EffectiveNetworkMode==TunnelNetworkMode.INTERNET,
+        "m03.legacy_primary_credential_compatible");
 }
+var standardCredential=fixtureCredential with {NetworkMode=TunnelNetworkMode.STANDARD};
+Check(TunnelHost.Valid(standardCredential) &&
+    standardCredential.EffectiveNetworkMode==TunnelNetworkMode.STANDARD &&
+    TunnelProfiles.ValidSet([new(TunnelProfiles.Primary,standardCredential,"standard")]) &&
+    !TunnelHost.Valid(standardCredential with {NetworkMode=(TunnelNetworkMode)99}),
+    "issue129.standard_windows_and_legacy_internet_modes");
 
 var up=System.Net.NetworkInformation.OperationalStatus.Up;
 var down=System.Net.NetworkInformation.OperationalStatus.Down;
@@ -3454,9 +3470,9 @@ try
         var duplicate=store.Dispatch(new(AdminOperation.Job,JobAction.submit,Key:key,Command:command,WorkingDirectory:v2Cwd),"migration");
         Check(duplicate.Status==StatusCode.OK && duplicate.Job?.JobId==id,"r4.v2_payload_hash_unchanged");
         var counts=store.Summary();
-        Check(counts.SchemaVersion==4 && counts.Total==1 && counts.Completed==1,"r4.migration_store_counts");
+        Check(counts.SchemaVersion==StoreSchema.Current && counts.Total==1 && counts.Completed==1,"r4.migration_store_counts");
     }
-    Check(StoreSchema.ObserveFile(database) is {Status:StoreSchemaCode.OBSERVED,Version:4},"r6.offline_store_schema_v4");
+    Check(StoreSchema.ObserveFile(database) is {Status:StoreSchemaCode.OBSERVED,Version:5},"r6.offline_store_schema_v5");
     Check(StoreSchema.ObserveFile(Path.Combine(migrationRoot,"missing.db")).Status==StoreSchemaCode.ABSENT,"r6.offline_store_absent");
     var orphan=Path.Combine(migrationRoot,"orphan.db");
     File.WriteAllText(orphan+"-wal","fixture");
@@ -3554,7 +3570,8 @@ try
         Check(edit.ExecuteNonQuery()==1,"legacy56.fixture_restored");
     }
     var applied=LegacyUnknownCleanup.OnDatabase(database,true,plan.Fingerprint);
-    Check(applied is {Status:LegacyCleanupCode.CLEARED,DeletedCount:17,RemainingCount:0,SchemaVersion:4},
+    Check(applied is {Status:LegacyCleanupCode.CLEARED,DeletedCount:17,RemainingCount:0} &&
+        applied.SchemaVersion==StoreSchema.Current,
         "legacy56.atomic_exact_17_cleared");
     using(var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+database+";Pooling=False"))
     {
@@ -3596,8 +3613,54 @@ try
         Call(new(AdminOperation.Job,JobAction.status,Key:"paging-0",BeforeSeq:1)).Status==StatusCode.INVALID_ARGUMENT,"paging.invalid");
     var lookup=Call(new(AdminOperation.Job,JobAction.status,Key:"paging-3"));
     Check(lookup.Job?.State==JobState.CANCELLED,"paging.key_lookup");
+    var longPlan=Enumerable.Range(0,9).Select(i=>new JobStep(
+        "Write-Output '"+new string('x',i==0?12001:6100)+"'",3701)).ToArray();
+    var longRequest=new AdminRequest(AdminOperation.Job,JobAction.submit,
+        Key:"issue129-long-plan",Steps:longPlan);
+    var longFirst=Call(longRequest);
+    var longRepeat=Call(longRequest);
+    Check(JobLimits.ValidSteps(longPlan) && longPlan.Sum(s=>s.Command.Length)>48000 &&
+        longFirst.Status==StatusCode.OK && longFirst.Job?.TotalSteps==9 &&
+        longRepeat.Status==StatusCode.OK && longRepeat.Job?.JobId==longFirst.Job?.JobId &&
+        Call(longRequest with {Steps:[new JobStep("different")]}).Status==StatusCode.CONFLICT,
+        "issue129.long_commands_nine_steps_and_idempotent_admission");
+    Check(!JobLimits.ValidSteps([new JobStep("Write-Output X",JobLimits.MaxTimeoutSeconds+1)]) &&
+        JobLimits.ValidSteps([new JobStep("Write-Output X",JobLimits.MaxTimeoutSeconds)]) &&
+        !JobLimits.ValidSteps(Enumerable.Range(0,JobLimits.MaxSteps+1)
+            .Select(_=>new JobStep("Write-Output X")).ToArray()),
+        "issue129.long_deadline_and_plan_limits");
 }
 finally{Directory.Delete(pagingRoot,true);}
+
+// v4 -> v5 is an offline, lossless SQLite table rebuild. The fixture pins
+// the old version marker and verifies both preserved idempotency and a backup.
+string schema4Root=Path.Combine(Path.GetTempPath(),"WindowsAdminMCP-schema4-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(schema4Root);
+try
+{
+    string path=Path.Combine(schema4Root,"jobs.db");
+    using(var store=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance))
+    {
+        store.Initialize(path);
+        Check(store.Dispatch(new(AdminOperation.Job,JobAction.submit,Key:"v4-preserved",Command:"Write-Output retained"),"fixture")
+            .Status==StatusCode.OK,"issue129.v4_fixture_created");
+    }
+    using(var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+path+";Pooling=False"))
+    {
+        db.Open();using var command=db.CreateCommand();
+        command.CommandText="PRAGMA user_version=4";command.ExecuteNonQuery();
+    }
+    using(var store=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance))
+    {
+        store.Initialize(path);
+        var old=store.Dispatch(new(AdminOperation.Job,JobAction.status,Key:"v4-preserved"),"fixture");
+        Check(old.Status==StatusCode.OK && old.Job?.State==JobState.QUEUED &&
+            store.Summary().SchemaVersion==5 &&
+            Directory.GetFiles(schema4Root,"jobs.db.schema4-*.backup").Length==1,
+            "issue129.v4_to_v5_keeps_job_and_backup");
+    }
+}
+finally{Directory.Delete(schema4Root,true);}
 
 // Native updater quiesces admission atomically, cancels queued work and
 // requests active-worker cancellation without discarding unknown-effect audit.
@@ -3735,7 +3798,7 @@ try
         Check(noPrune.PrunedCount==0 && noPrune.Store is {Reconciled:1,NeedsReconciliation:0},"reconcile.fresh_evidence_not_pruned");
     }
     Check(Directory.GetFiles(retentionRoot,"jobs.db.schema3-*.backup").Length==1 &&
-        StoreSchema.ObserveFile(path) is {Status:StoreSchemaCode.OBSERVED,Version:4},"migration.v3_backup_and_v4_schema");
+        StoreSchema.ObserveFile(path) is {Status:StoreSchemaCode.OBSERVED,Version:5},"migration.v3_backup_and_v5_schema");
     using(var store=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance))
     {
         store.Initialize(path);
@@ -3992,12 +4055,46 @@ try
         var actual=await Run(claim.Command);
         Check(actual.Status==ExecutionState.COMPLETED && actual.Stderr.Length<=PowerShellRunner.OutputLimit,
             "h1.real_runner_contract");
-        Check(routing.DispatchWorker(new(WorkerAction.complete,claim.LeaseId,actual),owner).Status==StatusCode.OK,
+        bool upload=actual.Stdout.Length>PowerShellRunner.OutputPageChars || actual.Stderr.Length>PowerShellRunner.OutputPageChars;
+        if(upload)
+        {
+            foreach(var (stream,value) in new[]{("stdout",actual.Stdout),("stderr",actual.Stderr)})
+            {
+                for(int offset=0;offset<value.Length;offset+=PowerShellRunner.OutputPageChars)
+                {
+                    string text=value.Substring(offset,Math.Min(PowerShellRunner.OutputPageChars,value.Length-offset));
+                    var piece=new WorkerRequest(WorkerAction.chunk,claim.LeaseId,Stream:stream,Offset:offset,Text:text);
+                    Check(routing.DispatchWorker(piece,owner).Status==StatusCode.OK &&
+                        routing.DispatchWorker(piece,owner).Status==StatusCode.OK,"h1.idempotent_output_chunk");
+                }
+            }
+        }
+        Check(routing.DispatchWorker(new(WorkerAction.complete,claim.LeaseId,
+            upload?actual with {Stdout="",Stderr=""}:actual,UploadedOutput:upload),owner).Status==StatusCode.OK,
             "h1.real_completion_ack");
         var saved=routing.Dispatch(new(AdminOperation.Job,JobAction.logs,Key:key),"fixture",owner.Sid,owner);
         Check(saved.Job is {State:JobState.COMPLETED,Execution:{AuditPersisted:true}} &&
-            saved.Job.Execution.Stderr==actual.Stderr && saved.Job.Execution.Stdout==actual.Stdout &&
             saved.Job.Execution.OutputTruncated==actual.OutputTruncated,"h1.real_output_persisted");
+        var reconstructedOut=new System.Text.StringBuilder();
+        var reconstructedErr=new System.Text.StringBuilder();
+        int outOffset=0,errOffset=0;
+        while(true)
+        {
+            var page=routing.Dispatch(new(AdminOperation.Job,JobAction.logs,Key:key,
+                StdoutOffset:outOffset,StderrOffset:errOffset,OutputPageChars:12345),"fixture",owner.Sid,owner).Job?.Execution;
+            if(page is null)throw new InvalidOperationException("Missing output page");
+            reconstructedOut.Append(page.Stdout);reconstructedErr.Append(page.Stderr);
+            outOffset=page.StdoutNextOffset??(outOffset+page.Stdout.Length);
+            errOffset=page.StderrNextOffset??(errOffset+page.Stderr.Length);
+            if(page.StdoutNextOffset is null && page.StderrNextOffset is null)break;
+        }
+        Check(reconstructedOut.ToString()==actual.Stdout && reconstructedErr.ToString()==actual.Stderr,
+            "h1.full_output_paged_without_rerun");
+        using var reopened=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance);
+        reopened.Initialize(Path.Combine(routingRoot,"jobs.db"));
+        Check(reopened.Dispatch(new(AdminOperation.Job,JobAction.logs,Key:key,StderrOffset:Math.Min(16000,actual.Stderr.Length)),"fixture",owner.Sid,owner)
+            .Job?.Execution?.Stderr==actual.Stderr[Math.Min(16000,actual.Stderr.Length)..],
+            "h1.output_survives_store_reopen");
     }
 }
 finally{Directory.Delete(routingRoot,true);}

@@ -25,8 +25,8 @@ frontend, not a separate permanent browser manager. No extra HTTP API.
 ## Code boundaries and public schemas
 
 The registered MCP surface lives only in `Program.cs` (`stdio`): **24 tools**.
-Each tool declares typed arguments and a result DTO. `powershell_screenshot`
-deliberately returns image content; the other 23 tools expose structured
+Each tool declares typed arguments and a result DTO. Both capture tools
+return image content plus matching structured metadata; all 24 tools expose
 output schemas. CI reads the *actual* SDK-generated `tools/list` and checks
 the exact inventory, structured outputs and a bounded 80-KiB catalog.
 

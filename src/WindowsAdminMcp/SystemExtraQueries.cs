@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 
@@ -52,13 +54,45 @@ public sealed record SystemScheduledTaskInfo(
 // and never launches powershell/schtasks/reg.exe or alters native state.
 internal static class SystemExtraQueries
 {
+    // Event Log bookmarks are native Windows positions, not page numbers. Bind
+    // each opaque continuation to the exact filter so that a caller cannot
+    // accidentally resume a different selection. No server-side cursor state.
+    private sealed record EventCursor(int Version,string Log,int? EventId,
+        SystemEventProviderFilter? Provider,string BookmarkXml);
+
+    private static string? EncodeCursor(SystemEventLogKind log,int? eventId,
+        SystemEventProviderFilter? provider,string? bookmark)
+    {
+        if(string.IsNullOrEmpty(bookmark))return null;
+        string token=Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new EventCursor(1,log.ToString(),eventId,provider,bookmark))));
+        return token.Length<=8192?token:null;
+    }
+
+    private static bool DecodeCursor(string text,SystemEventLogKind log,int? eventId,
+        SystemEventProviderFilter? provider,out EventBookmark? bookmark)
+    {
+        bookmark=null;
+        try
+        {
+            var payload=JsonSerializer.Deserialize<EventCursor>(Convert.FromBase64String(text));
+            if(payload is not { Version:1, BookmarkXml: {Length: >0 and <=4096} } ||
+                payload.Log!=log.ToString() || payload.EventId!=eventId || payload.Provider!=provider)
+                return false;
+            bookmark=new EventBookmark(payload.BookmarkXml);
+            return true;
+        }
+        catch(Exception e) when(e is FormatException or JsonException or ArgumentException)
+        {return false;}
+    }
+
     internal static bool ValidTaskFolder(string path) => path.Length is >=1 and <=256 &&
         path[0]=='\\' && !path.Contains('\0') &&
         !path.Split('\\').Any(part=>part is "." or "..");
 
     internal static SystemQueryResult Events(SystemQueryKind kind,DateTimeOffset at,Stopwatch watch,
         SystemEventLogKind log,int? eventId,SystemEventProviderFilter? provider,
-        int pageSize,int offset,CancellationToken ct)
+        int pageSize,int offset,CancellationToken ct,string? cursor=null)
     {
         string logName=log switch {
             SystemEventLogKind.APPLICATION=>"Application",
@@ -78,23 +112,41 @@ internal static class SystemExtraQueries
         string? xpath=filters.Count==0?null:$"*[System[{string.Join(" and ",filters)}]]";
         var query=new EventLogQuery(logName,PathType.LogName,xpath) {ReverseDirection=true};
         using var reader=new EventLogReader(query);
+        if(cursor is not null)
+        {
+            if(!DecodeCursor(cursor,log,eventId,provider,out var bookmark))
+                return new(SystemQueryCode.INVALID_ARGUMENT,kind,at,ElapsedMs:watch.ElapsedMilliseconds);
+            try {reader.Seek(bookmark!,1);}
+            catch(EventLogException e)
+            {
+                return new(SystemQueryCode.POSITION_LOST,kind,at,NativeError:e.HResult,
+                    ElapsedMs:watch.ElapsedMilliseconds);
+            }
+        }
         var records=new List<SystemEventInfo>(pageSize);
         int position=0;
         bool ended=false;
-        while(position<offset+pageSize+1)
+        string? lastBookmark=null;
+        int skip=cursor is null?offset:0;
+        while(position<skip+pageSize+1)
         {
             ct.ThrowIfCancellationRequested();
             if(watch.Elapsed>TimeSpan.FromSeconds(3))
                 return new(SystemQueryCode.TIMEOUT,kind,at,ElapsedMs:watch.ElapsedMilliseconds);
             using EventRecord? record=reader.ReadEvent(TimeSpan.FromMilliseconds(250));
             if(record is null){ended=true;break;}
-            if(position>=offset && records.Count<pageSize)
+            if(position>=skip && records.Count<pageSize)
+            {
                 records.Add(new(record.RecordId,record.Id,record.ProviderName??"",
                     record.Level,record.TimeCreated is {} time ? time.ToUniversalTime() : null));
+                lastBookmark=record.Bookmark?.BookmarkXml;
+            }
             position++;
         }
-        int? next=!ended && position>=offset+pageSize+1?offset+pageSize:null;
-        return new(SystemQueryCode.COMPLETED,kind,at,Events:[..records],NextOffset:next,
+        int? next=!ended && position>=skip+pageSize+1?offset+pageSize:null;
+        string? nextCursor=next is null?null:EncodeCursor(log,eventId,provider,lastBookmark);
+        return new(next is not null && nextCursor is null?SystemQueryCode.RESOURCE_LIMIT:SystemQueryCode.COMPLETED,
+            kind,at,Events:[..records],NextOffset:next,NextCursor:nextCursor,
             ElapsedMs:watch.ElapsedMilliseconds);
     }
 

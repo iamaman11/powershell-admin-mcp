@@ -37,11 +37,18 @@ public sealed record ExecutionResult(
     [property:JsonPropertyName("step_started_utc")] string? StepStartedUtc=null,
     [property:JsonPropertyName("step_finished_utc")] string? StepFinishedUtc=null,
     [property:JsonPropertyName("timing")] ToolTiming? Timing=null,
-    [property:JsonPropertyName("pruned_output")] PrunedOutput? PrunedOutput=null);
+    [property:JsonPropertyName("pruned_output")] PrunedOutput? PrunedOutput=null,
+    [property:JsonPropertyName("stdout_total_chars"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? StdoutTotalChars=null,
+    [property:JsonPropertyName("stderr_total_chars"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? StderrTotalChars=null,
+    [property:JsonPropertyName("stdout_next_offset"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? StdoutNextOffset=null,
+    [property:JsonPropertyName("stderr_next_offset"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? StderrNextOffset=null);
 
 internal static class PowerShellRunner
 {
-    internal const int OutputLimit = 16000;
+    // The durable result retains at least 1 MiB of each stream. A logs page
+    // is separately bounded so neither the local IPC nor MCP output grows unbounded.
+    internal const int OutputLimit = 1_048_576;
+    internal const int OutputPageChars = 16000;
     internal static string Executable => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
         "PowerShell", "7", "pwsh.exe");
 
@@ -78,7 +85,8 @@ internal static class PowerShellRunner
         ExecutionResult Fail(ExecutionState state, string stage, int? code = null)
             => new(state, hash, clock.ElapsedMilliseconds, Stage: stage, NativeError: code);
         cwd ??= Environment.SystemDirectory;
-        if (command.Length is < 1 or > 12000 || timeoutSeconds is < 1 or > 3600 ||
+        if (command.Length is < 1 or > JobLimits.MaxCommandChars ||
+            timeoutSeconds is < 1 or > JobLimits.MaxTimeoutSeconds ||
             !Path.IsPathFullyQualified(cwd) || !Directory.Exists(cwd))
             return Fail(ExecutionState.INVALID_ARGUMENT, "VALIDATION");
         string executable = Executable;

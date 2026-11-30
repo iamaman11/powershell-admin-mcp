@@ -54,15 +54,18 @@ function Get-ExpectedTunnels {
             # missing optional fields from explicit invalid values.
             $profileProperty=$cred.PSObject.Properties['profile_id']
             $portProperty=$cred.PSObject.Properties['health_port']
+            $modeProperty=$cred.PSObject.Properties['network_mode']
             $id=if($null -eq $profileProperty){'primary'}else{[string]$profileProperty.Value}
             $port=if($null -eq $portProperty){8080}else{[int]$portProperty.Value}
+            $mode=if($null -eq $modeProperty){'INTERNET'}else{[string]$modeProperty.Value}
             if($cred.version -ne 1 -or $id -cne $entry.id -or $cred.tunnel_id -cnotmatch '^tunnel_[0-9a-f]{32}$' -or
                 [string]::IsNullOrWhiteSpace([string]$cred.runtime_key) -or $port -lt 1024 -or $port -gt 65535 -or
+                $mode -cnotin @('INTERNET','STANDARD') -or
                 ($id -eq 'primary') -ne ($port -eq 8080) -or $ids.ContainsKey($id) -or $tunnels.ContainsKey($cred.tunnel_id) -or $ports.ContainsKey($port)){
                 throw 'TUNNEL_PROFILE_CONFLICT'
             }
             $ids[$id]=$true;$tunnels[$cred.tunnel_id]=$true;$ports[$port]=$true
-            $results+=[pscustomobject]@{profile_id=$id;health_port=$port}
+            $results+=[pscustomobject]@{profile_id=$id;health_port=$port;network_mode=$mode}
         }finally{[Security.Cryptography.CryptographicOperations]::ZeroMemory($plain)}
     }
     return @($results|Sort-Object profile_id)
@@ -91,7 +94,7 @@ function Get-State {
         foreach($profile in @(Get-ExpectedTunnels)){
             $listen=@(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $profile.health_port -State Listen -ErrorAction SilentlyContinue)
             $ownerPid=if($listen.Count -eq 1 -and @($tunnels|Where-Object {$_.ProcessId -eq $listen[0].OwningProcess}).Count -eq 1){$listen[0].OwningProcess}else{$null}
-            $profileState+=[pscustomobject]@{profile_id=$profile.profile_id;health_port=$profile.health_port;vendor_pid=$ownerPid;running=($null -ne $ownerPid)}
+            $profileState+=[pscustomobject]@{profile_id=$profile.profile_id;health_port=$profile.health_port;network_mode=$profile.network_mode;vendor_pid=$ownerPid;running=($null -ne $ownerPid)}
         }
     }catch{$profileError='TUNNEL_CONFIGURATION_INVALID'}
     [pscustomobject]@{service=$(if($svc){$svc.State});service_start=$(if($svc){$svc.StartMode});
