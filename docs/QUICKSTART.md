@@ -91,6 +91,10 @@ truncated or hashed in bounded result fields. This may reveal sensitive
 configuration to the authorized caller. For `SCHEDULED_TASKS`, optionally
 select `task_folder` (default `\`); results list tasks in that exact folder,
 including hidden tasks allowed by ACLs, but never execution arguments.
+Invalid system-query combinations return `INVALID_ARGUMENT` with a typed
+`argument_error` (`field`, `reason`, optional `allowed`, `next_step=FIX_ARGUMENTS`).
+Correct that field before submitting a new request; diagnostics never echo
+registry paths, service names or other supplied values.
 No query elevates a token, modifies state, or bypasses ACLs. Unavailable details
 are explicitly marked rather than silently turned into zero. For privileged
 modifications or other diagnostics, `powershell_exec` continues to support

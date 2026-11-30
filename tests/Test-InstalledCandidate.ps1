@@ -183,7 +183,10 @@ exit 0
         Start-Sleep -Milliseconds 150
     }while($clock.Elapsed.TotalSeconds -lt 10)
     Assert ($result.job.state -eq 'COMPLETED' -and $result.job.execution.stdout.Trim() -ceq 'native-job') 'installed.durable_result'
-    $lookup=& (Join-Path $PSScriptRoot '../installer/Check-LocalClient.ps1') -Executable $Exe -OperationKey $jobKey | ConvertFrom-Json
+    # Exercise the helper supplied with the installed package, never the source-tree copy.
+    $packagedHelper=Join-Path (Split-Path -Parent $Exe) 'installer/Check-LocalClient.ps1'
+    Assert (Test-Path -LiteralPath $packagedHelper -PathType Leaf) 'installed.client_check_helper_present'
+    $lookup=& $packagedHelper -Executable $Exe -OperationKey $jobKey | ConvertFrom-Json
     Assert ($lookup.service_status -eq 'OK' -and $lookup.job_lookup -eq 'OK' -and
         $lookup.job_id -eq $job.job.job_id -and $lookup.job_state -eq 'COMPLETED') 'installed.fresh_client_recovers_job_by_key'
     # Deliberately tiny region. Never print or save actual screen pixels.
