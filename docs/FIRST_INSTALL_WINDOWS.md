@@ -106,7 +106,7 @@ service and its durable store:
 
 ```powershell
 $admin = Join-Path $env:ProgramFiles 'WindowsAdminMCP\native\WindowsAdminMCP.ps1'
-& $admin -Action configure -TunnelId 'tunnel_<32-lowercase-hex>'
+& $admin -Action configure -TunnelId 'tunnel_<32-lowercase-hex>' -NetworkMode STANDARD
 & $installer -Action Prepare -ExpectedCommit $commit
 & $admin -Action start
 & $admin -Action status
@@ -118,11 +118,13 @@ USER profile. `Prepare` configures the existing **Automatic** SCM start and
 the one elevated interactive **logon** tunnel task, including native recovery;
 `start` starts those verified registrations. No Windows restart is required.
 
-The network dependency is deliberately **not installed or changed** here:
-INTERNET owns `C:\internet\sing-box.exe` and the `internet-tun` adapter. Until
-that already-authorized networking is ready, tunnel status may be waiting;
-that is a diagnostic state, **not** evidence of a failed local installation.
-Do not invent an alternative tunnel or silently bypass network prerequisites.
+`STANDARD` uses the normal Windows network and requires no INTERNET/TUN
+installation. Use `-NetworkMode INTERNET` only for a tunnel deliberately routed
+through the existing `internet-tun` adapter and `C:\internet\sing-box.exe`.
+Legacy credentials without a `network_mode` remain INTERNET for compatibility;
+the operator preserves an existing mode on credential rotation unless the
+administrator explicitly supplies another. Either mode still requires the
+official tunnel ID, encrypted runtime key and external connection acceptance.
 
 ## 5. External acceptance, not just a local green light
 

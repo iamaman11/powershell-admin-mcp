@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 public enum SystemQueryKind { PROCESSES, SERVICES, NETWORK_INTERFACES, EVENT_LOG, REGISTRY, SCHEDULED_TASKS, TCP_CONNECTIONS }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SystemQueryCode>))]
-public enum SystemQueryCode { COMPLETED, INVALID_ARGUMENT, NOT_FOUND, ACCESS_DENIED, QUERY_FAILED, TIMEOUT, UNSUPPORTED_PLATFORM, RESOURCE_LIMIT }
+public enum SystemQueryCode { COMPLETED, INVALID_ARGUMENT, NOT_FOUND, ACCESS_DENIED, QUERY_FAILED, TIMEOUT, UNSUPPORTED_PLATFORM, RESOURCE_LIMIT, POSITION_LOST }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SystemServiceStartMode>))]
 public enum SystemServiceStartMode { BOOT, SYSTEM, AUTOMATIC, MANUAL, DISABLED, UNKNOWN }
@@ -56,5 +56,6 @@ public sealed record SystemQueryResult(
     [property:JsonPropertyName("scheduled_tasks"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] SystemScheduledTaskInfo[]? ScheduledTasks = null,
     [property:JsonPropertyName("tcp_connections"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] SystemTcpConnectionInfo[]? TcpConnections = null,
     [property:JsonPropertyName("next_offset"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? NextOffset = null,
+    [property:JsonPropertyName("next_cursor"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? NextCursor = null,
     [property:JsonPropertyName("native_error"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? NativeError = null,
     [property:JsonPropertyName("elapsed_ms")] long ElapsedMs = 0);

@@ -35,11 +35,13 @@ public sealed record DoctorSnapshot(
     [property:JsonPropertyName("installed_commit")] string? InstalledCommit,
     [property:JsonPropertyName("elapsed_ms")] long ElapsedMs,
     [property:JsonPropertyName("tool_catalog")] DoctorToolCatalog? ToolCatalog = null,
-    [property:JsonPropertyName("rollback_pending")] bool? RollbackPending = null)
+    [property:JsonPropertyName("rollback_pending")] bool? RollbackPending = null,
+    [property:JsonPropertyName("tunnel_network_modes")] string[]? TunnelNetworkModes = null)
 {
     internal static DoctorSnapshot FromReport(DoctorReport report) => new(report.Status, report.Checks,
         report.LocalOperationalReady, report.UserWorkerReady, report.ReconciliationCount,
-        report.InstalledCommit, report.ElapsedMs, report.ToolCatalog, report.RollbackPending);
+        report.InstalledCommit, report.ElapsedMs, report.ToolCatalog, report.RollbackPending,
+        report.TunnelNetworkModes);
 }
 internal sealed record DoctorReport(int SchemaVersion,DoctorState Status,string CorrelationId,DateTimeOffset ObservedAt,
     long ElapsedMs,DoctorCheck[] Checks,string RuntimeVersion,string? Executable,string PowerShellPath,
@@ -49,7 +51,8 @@ internal sealed record DoctorReport(int SchemaVersion,DoctorState Status,string 
     EvidenceObservation RemoteEvidence,DateTimeOffset? TunnelStartedUtc,int? TunnelSessionId,
     bool LocalOperationalReady = false,bool UserWorkerReady = false,long? ReconciliationCount = null,
     DoctorState ExternalAcceptanceStatus = DoctorState.NOT_TESTED,string? InstalledCommit = null,
-    DoctorToolCatalog? ToolCatalog = null,bool? RollbackPending = null);
+    DoctorToolCatalog? ToolCatalog = null,bool? RollbackPending = null,
+    string[]? TunnelNetworkModes = null);
 
 internal static class Doctor
 {
@@ -106,8 +109,22 @@ internal static class Doctor
         Add(DoctorComponent.Boot,bootOk?DoctorState.OK:DoctorState.DEGRADED,
             bootOk?DoctorReason.OBSERVED:DoctorReason.BOOT_UNPROVEN,bootOk?DoctorAction.NONE:DoctorAction.CHECK_BOOT_LOG);
         var tun=TunDependency.Observe();
-        Add(DoctorComponent.Tun,tun==TunReadiness.READY?DoctorState.OK:DoctorState.DEGRADED,
-            tun==TunReadiness.READY?DoctorReason.OBSERVED:DoctorReason.NETWORK_NOT_READY,tun==TunReadiness.READY?DoctorAction.NONE:DoctorAction.CHECK_INTERNET);
+        string[]? networkModes=null;
+        bool? internetRequired=null;
+        try
+        {
+            using var actor=WindowsIdentity.GetCurrent();
+            var profiles=TunnelProfiles.Load(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "WindowsAdminMCP"),actor.User);
+            networkModes=profiles.Select(p=>$"{p.Id}:{p.NetworkMode}").ToArray();
+            internetRequired=profiles.Any(p=>p.NetworkMode==TunnelNetworkMode.INTERNET);
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or CryptographicException or
+            JsonException or ArgumentException or InvalidDataException or System.Security.SecurityException) { }
+        bool tunOk=internetRequired==false || tun==TunReadiness.READY;
+        Add(DoctorComponent.Tun,tunOk?DoctorState.OK:DoctorState.DEGRADED,
+            tunOk?DoctorReason.OBSERVED:DoctorReason.NETWORK_NOT_READY,
+            tunOk?DoctorAction.NONE:DoctorAction.CHECK_INTERNET);
         string? vendorHash=null;int? tunnelPid=null,tunnelSession=null;DateTimeOffset? tunnelStarted=null;
         DoctorReason vendorReason=DoctorReason.MISSING;
         try
@@ -191,7 +208,7 @@ internal static class Doctor
             BuildIdentity.Observe(),TunDependency.AdapterName,TunDependency.DataplanePath,evidence,tunnelStarted,tunnelSession,
             localReady,service && response.Info?.UserContextAvailable==true,store?.NeedsReconciliation,
             evidence.RemoteReceiptMatched?DoctorState.OK:DoctorState.NOT_TESTED,
-            package.Status==PackageCode.VERIFIED?package.Commit:null,toolCatalog,rollbackPending);
+            package.Status==PackageCode.VERIFIED?package.Commit:null,toolCatalog,rollbackPending,networkModes);
     }
 
     // These optional capabilities have no safe profile-free or connector-free

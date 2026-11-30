@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -124,24 +125,35 @@ public sealed class AdminTools
     }
 
     [McpServerTool(Name="powershell_job",UseStructuredContent=true),
-        Description("Durable PS jobs; no replay.")]
-    public static async Task<JobReply> Job(JobAction action,string? operation_key=null,string? job_id=null,
-        string? command=null,int timeout_seconds=30,string? working_directory=null,JobStep[]? steps=null,
-        [Description("Logs: 1-based step.")] int? step_index=null,int? expected_completed_steps=null,
-        JobState? state_filter=null,int? page_size=null,long? before_seq=null,
-        ReconciliationDecision? decision=null,string? evidence=null,int? retain_days=null,
+        Description("Durable PS jobs; no replay. submit: operation_key and exactly one of command/steps; status/logs/cancel/resume/reconcile: exactly one of job_id/operation_key; list/prune: neither.")]
+    public static async Task<JobReply> Job(JobAction action,
+        [Description("Required for submit; stable idempotency key, 1..100 characters.")] [StringLength(100,MinimumLength=1)] string? operation_key=null,
+        [StringLength(64,MinimumLength=1)] string? job_id=null,
+        [Description("submit only; mutually exclusive with steps, 1..64000 characters.")] [StringLength(JobLimits.MaxCommandChars,MinimumLength=1)] string? command=null,
+        [Range(1,JobLimits.MaxTimeoutSeconds)] int timeout_seconds=30,
+        [StringLength(1024)] string? working_directory=null,
+        [Description("submit only; mutually exclusive with command. 1..32 steps, 200000 characters and 250000 UTF-8 bytes total.")] [MaxLength(JobLimits.MaxSteps)] JobStep[]? steps=null,
+        [Description("Logs: 1-based step.")] [Range(1,JobLimits.MaxSteps)] int? step_index=null,
+        [Range(1,JobLimits.MaxSteps)] int? expected_completed_steps=null,
+        JobState? state_filter=null,[Range(1,100)] int? page_size=null,[Range(1,long.MaxValue)] long? before_seq=null,
+        ReconciliationDecision? decision=null,[StringLength(4000,MinimumLength=1)] string? evidence=null,
+        [Range(0,JobCoordinator.RetentionDays)] int? retain_days=null,
         [Description("USER default; SYSTEM explicit.")] CommandContext? execution_context=null,
         [Description("Logs require authorization.")] bool include_interrupted_command=false,
-        [Description("Serialize jobs; * exclusive.")] string? resource_key=null,
+        [Description("Serialize jobs; * exclusive.")] [StringLength(128,MinimumLength=1)] string? resource_key=null,
         bool include_trace=false,
+        [Description("logs only: stdout character offset, from 0.")] [Range(0,PowerShellRunner.OutputLimit)] int? stdout_offset=null,
+        [Description("logs only: stderr character offset, from 0.")] [Range(0,PowerShellRunner.OutputLimit)] int? stderr_offset=null,
+        [Description("logs only: characters per stream, 1..16000; default 16000.")] [Range(1,PowerShellRunner.OutputPageChars)] int? output_page_chars=null,
         CancellationToken cancellationToken=default)
     {
         var reply=await Call(new(AdminOperation.Job,action,operation_key,job_id,command,timeout_seconds,working_directory,steps,step_index,expected_completed_steps,state_filter,page_size,before_seq,decision,evidence,retain_days,
-            execution_context??(action==JobAction.submit?DefaultContext():null),IncludeInterruptedCommand:include_interrupted_command,ResourceKey:resource_key),cancellationToken,include_trace);
+            execution_context??(action==JobAction.submit?DefaultContext():null),IncludeInterruptedCommand:include_interrupted_command,ResourceKey:resource_key,
+            StdoutOffset:stdout_offset,StderrOffset:stderr_offset,OutputPageChars:output_page_chars),cancellationToken,include_trace);
         return reply.Job??new(reply.Code,reply.Correlation,OperationKey:operation_key);
     }
 
-    [McpServerTool(Name="powershell_screenshot"),
+    [McpServerTool(Name="powershell_screenshot",UseStructuredContent=true,OutputSchemaType=typeof(CaptureDescriptor)),
         Description("Desktop PNG capture.")]
     public static async Task<CallToolResult> Screenshot(int monitor=0,int x=0,int y=0,int? width=null,int? height=null,
         int max_width=1280,CancellationToken cancellationToken=default)
@@ -164,7 +176,8 @@ public sealed class AdminTools
 
     [McpServerTool(Name="powershell_exec",UseStructuredContent=true),
         Description("PS step; USER default; poll PENDING.")]
-    public static async Task<ExecutionResult> Exec(string command,int timeout_seconds=30,
+    public static async Task<ExecutionResult> Exec([StringLength(JobLimits.MaxCommandChars,MinimumLength=1)] string command,
+        [Range(1,JobLimits.MaxTimeoutSeconds)] int timeout_seconds=30,
         string? working_directory=null,string? operation_key=null,CommandContext? execution_context=null,string? resource_key=null,CancellationToken cancellationToken=default)
     {
         var clock=Stopwatch.StartNew();
@@ -181,7 +194,7 @@ public sealed class AdminTools
         {Timing=new(started,clock.ElapsedMilliseconds,scmMs,ipcMs,serviceMs,storeWaitMs,storeMs,IpcCalls:ipcCalls)};
         string hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(command))).ToLowerInvariant();
         operation_key??=Guid.NewGuid().ToString("N");
-        if(timeout_seconds is <1 or >120)
+        if(timeout_seconds is <1 or >JobLimits.MaxTimeoutSeconds)
             return Finish(new(ExecutionState.INVALID_ARGUMENT,hash,clock.ElapsedMilliseconds,OperationKey:operation_key));
         var admitted=await Job(JobAction.submit,operation_key,command:command,timeout_seconds:timeout_seconds,
             working_directory:working_directory,execution_context:execution_context,resource_key:resource_key,cancellationToken:cancellationToken);

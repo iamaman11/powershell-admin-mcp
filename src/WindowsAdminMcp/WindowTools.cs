@@ -118,7 +118,7 @@ public sealed class WindowTools
             expected_profile, expected_origin, expected_url, browser_window_id);
     }
 
-    [McpServerTool(Name = "windows.capture_window", UseStructuredContent = true),
+    [McpServerTool(Name = "windows.capture_window", UseStructuredContent = true, OutputSchemaType = typeof(WindowCaptureResult)),
      Description("Window PNG, no focus change.")]
     public static async Task<ModelContextProtocol.Protocol.CallToolResult> CaptureWindow(string window_id,
         int max_width = 1280, CancellationToken cancellationToken = default)

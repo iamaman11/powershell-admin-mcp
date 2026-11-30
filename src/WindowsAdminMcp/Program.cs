@@ -186,7 +186,7 @@ else if (args is ["stdio"])
     builder.Services.AddMcpServer(options =>
     {
         options.ServerInfo = new() { Name = "windows-admin-mcp", Version = BuildIdentity.McpVersion };
-    }).WithStdioServerTransport().WithTools<AdminTools>().WithTools<WindowTools>()
+    }).WithStdioServerTransport().WithTools(AdminToolRegistration.Create()).WithTools<WindowTools>()
       .WithTools<ChromeConnectionTools>().WithTools<ChromeTabTools>()
       .WithTools<ChromeProtocolTools>()
       .WithTools<UpdateTools>().WithTools<FileTools>()

@@ -46,7 +46,7 @@ internal static class NetworkProbeAcceptance
             !Valid(NetworkProbeKind.HTTP_HEAD, "example.org", path: "/ok\r\nHost:evil"),
             "network_probe.uri_scope_validation");
         Check(!Valid(NetworkProbeKind.HTTP_HEAD, "https://example.org") &&
-            !Valid(NetworkProbeKind.DNS, "a@b.example") &&
+            !Valid(NetworkProbeKind.DNS, "invalid-host@example.test") &&
             !Valid(NetworkProbeKind.DNS, " example.org ") &&
             !Valid(NetworkProbeKind.DNS, "bad..example.org") &&
             !Valid(NetworkProbeKind.DNS, "::1%1"),

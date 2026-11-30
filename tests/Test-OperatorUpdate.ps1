@@ -236,7 +236,7 @@ try{
     Check (Reject {Read-UpdateReceipt $path $sha '13'} 'UPDATE_RECEIPT_MISMATCH') 'h5.receipt_wrong_run_denied'
     Check (Reject {Read-UpdateReceipt $path ('b'*40) '12'} 'UPDATE_RECEIPT_MISMATCH') 'h5.receipt_wrong_commit_denied'
 }finally{Remove-Item -LiteralPath $path -Force}
-$report=[pscustomobject]@{service=[pscustomobject]@{status='OK'};store=[pscustomobject]@{schemaVersion=4;running=0;queued=0;cancelRequested=0}}
+$report=[pscustomobject]@{service=[pscustomobject]@{status='OK'};store=[pscustomobject]@{schemaVersion=5;running=0;queued=0;cancelRequested=0}}
 Assert-IdleStore $report
 foreach($field in @('running','queued','cancelRequested')){
     $report.store.$field=1

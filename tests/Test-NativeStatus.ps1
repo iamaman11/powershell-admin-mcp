@@ -69,7 +69,7 @@ try{
         Assert (@($required|Where-Object {$_ -notin $names}).Count -eq 0 -and
             $names.Count -eq $required.Count -and
             $names.Count -eq @($names|Select-Object -Unique).Count) 'native_schema.exact_24_tool_inventory'
-        $structured=@($list.tools|Where-Object {$_.name -ne 'powershell_screenshot'})
+        $structured=@($list.tools)
         Assert (@($structured|Where-Object {
             -not $_.Contains('outputSchema') -or
             -not $_.outputSchema.Contains('properties') -or
@@ -88,11 +88,24 @@ try{
         $locator=@($list.tools|Where-Object name -eq 'windows.invoke_locator')
         $manage=@($list.tools|Where-Object name -eq 'windows.manage_window')
         $systemQuery=@($list.tools|Where-Object name -eq 'windows.system_query')
+        $jobTool=@($list.tools|Where-Object name -eq 'powershell_job')
+        $screenTool=@($list.tools|Where-Object name -eq 'powershell_screenshot')
+        $windowCapture=@($list.tools|Where-Object name -eq 'windows.capture_window')
+        Assert ($screenTool.Count -eq 1 -and $windowCapture.Count -eq 1 -and
+            @(@('status','correlation_id','mimeType','bytes')|Where-Object {-not $screenTool[0].outputSchema.properties.Contains($_)}).Count -eq 0 -and
+            @(@('status','window_id','mimeType','bytes')|Where-Object {-not $windowCapture[0].outputSchema.properties.Contains($_)}).Count -eq 0) 'issue129.capture_actual_structured_output_schemas'
+        $conditional=$jobTool[0].inputSchema.allOf|ConvertTo-Json -Depth 30 -Compress
+        Assert ($jobTool.Count -eq 1 -and $jobTool[0].inputSchema.Contains('allOf') -and
+            $conditional.Contains('oneOf') -and $conditional.Contains('expected_completed_steps') -and
+            $conditional.Contains('evidence') -and
+            $jobTool[0].inputSchema.properties.Contains('stdout_offset') -and
+            $jobTool[0].inputSchema.properties.Contains('output_page_chars') -and
+            ($jobTool[0].inputSchema.properties.timeout_seconds|ConvertTo-Json -Depth 10 -Compress).Contains('86400')) 'issue129.job_action_conditional_schema_and_ranges'
         Assert ($chromeTool.Count -eq 1 -and
             $chromeTool[0].inputSchema.properties.Contains('activate_window_for_consent')) 'issue72.chrome_consent_foreground_is_explicit_opt_in'
         Assert ($systemQuery.Count -eq 1 -and
-            @(@('kind','pid','service_name','page_size','offset','event_log','event_id','event_provider','registry_hive','registry_path','registry_view','include_value','task_folder')|Where-Object {-not $systemQuery[0].inputSchema.properties.Contains($_)}).Count -eq 0 -and
-            @(@('status','kind','processes','services','network_interfaces','tcp_connections','events','registry_entries','scheduled_tasks','next_offset','native_error')|Where-Object {-not $systemQuery[0].outputSchema.properties.Contains($_)}).Count -eq 0) 'issue72.native_typed_system_query_catalog'
+            @(@('kind','pid','service_name','page_size','offset','cursor','event_log','event_id','event_provider','registry_hive','registry_path','registry_view','include_value','task_folder')|Where-Object {-not $systemQuery[0].inputSchema.properties.Contains($_)}).Count -eq 0 -and
+            @(@('status','kind','processes','services','network_interfaces','tcp_connections','events','registry_entries','scheduled_tasks','next_offset','next_cursor','native_error')|Where-Object {-not $systemQuery[0].outputSchema.properties.Contains($_)}).Count -eq 0) 'issue72.native_typed_system_query_catalog'
         Assert ($fileWrite.Count -eq 1 -and $locator.Count -eq 1 -and $manage.Count -eq 1 -and
             $actionTool[0].inputSchema.properties.Contains('input_mode') -and
             $locator[0].inputSchema.properties.Contains('input_mode') -and
@@ -161,16 +174,16 @@ try{
             $statusTool[0].outputSchema.properties.Contains('tunnel_metrics')) 'r5.optional_typed_doctor_and_tunnel_metrics_without_new_tool'
         $schemaBytes=[Text.Encoding]::UTF8.GetByteCount(($list|ConvertTo-Json -Depth 30 -Compress))
         Write-Host "MCP_TOOLS_LIST_BYTES=$schemaBytes"
-        # Keep the measured 80 KiB ceiling so a future accidental
-        # unbounded schema expansion still fails this real MCP tools/list test.
-        Assert ($schemaBytes -le 81920) 'issue56.typed_tool_schema_under_80kib'
+        # Both image schemas and action-conditional job schema are published;
+        # retain a meaningful 96 KiB ceiling against accidental expansion.
+        Assert ($schemaBytes -le 98304) 'issue129.typed_tool_schema_under_96kib'
         Assert (@($list.tools|Where-Object {$_.name -eq 'powershell_status' -and $_.Contains('outputSchema')}).Count -eq 1) 'r1.typed_status_schema'
         $v=Wait-Status $p 'OK'
         Assert ($v.service_pid -eq $svc.ProcessId -and $v.execution_sid -eq 'S-1-5-18' -and $v.elevated) 'r1.scm_pid_and_real_execution_identity'
         $caller=[Security.Principal.WindowsIdentity]::GetCurrent()
         Assert ($v.frontend.pid -eq $p.Id -and $v.frontend.sid -eq $caller.User.Value -and
             $v.frontend.session_id -eq $p.SessionId -and $v.command_context -in @('SYSTEM','UNCONFIRMED') -and
-            $v.versions.mcp_version -eq '0.8.1-dev' -and $v.versions.store_schema -eq 4 -and $v.timing.ipc_ms -ge 0) 'hardening.separate_frontend_and_runner_identity'
+            $v.versions.mcp_version -eq '0.8.1-dev' -and $v.versions.store_schema -eq 5 -and $v.timing.ipc_ms -ge 0) 'hardening.separate_frontend_and_runner_identity'
         Assert (-not $v.Contains('tunnel_metrics')) 'issue69.default_status_skips_vendor_metrics'
         Send $p 44 'tools/call' @{name='windows.system_query';arguments=@{kind='PROCESSES';pid=$PID};_meta=$meta}
         $nativeProcess=(Receive $p 44).structuredContent
@@ -186,12 +199,51 @@ try{
         $events=(Receive $p 46).structuredContent
         Assert ($events.status -eq 'COMPLETED' -and $events.kind -eq 'EVENT_LOG' -and
             @($events.events).Count -le 5 -and -not $events.Contains('registry_entries')) 'issue72.windows_eventlog_native_bounded_metadata'
+        if($events.Contains('next_cursor') -and $events.next_cursor){
+            Send $p 460 'tools/call' @{name='windows.system_query';arguments=@{kind='EVENT_LOG';event_log='APPLICATION';page_size=5;cursor=$events.next_cursor};_meta=$meta}
+            $nextEvents=(Receive $p 460).structuredContent
+            Assert ($nextEvents.status -eq 'COMPLETED' -and @($nextEvents.events).Count -le 5 -and
+                (@($nextEvents.events).Count -eq 0 -or $nextEvents.events[0].record_id -ne $events.events[-1].record_id)) 'issue129.native_event_bookmark_continuation'
+        }
+        Send $p 461 'tools/call' @{name='windows.system_query';arguments=@{kind='EVENT_LOG';event_log='APPLICATION';page_size=1;offset=250};_meta=$meta}
+        $deepEvents=(Receive $p 461).structuredContent
+        Assert ($deepEvents.status -eq 'COMPLETED' -and @($deepEvents.events).Count -le 1) 'issue129.event_offset_beyond_200'
         Send $p 47 'tools/call' @{name='windows.system_query';arguments=@{kind='REGISTRY';registry_hive='LOCAL_MACHINE';registry_path='SOFTWARE\Microsoft\Windows NT\CurrentVersion';page_size=5};_meta=$meta}
         $registry=(Receive $p 47).structuredContent
         Assert ($registry.status -eq 'COMPLETED' -and $registry.kind -eq 'REGISTRY' -and
             @($registry.registry_entries).Count -gt 0 -and @($registry.registry_entries).Count -le 5 -and
             -not $registry.Contains('scheduled_tasks') -and
             @($registry.registry_entries|Where-Object {$_.Contains('data_text')}).Count -eq 0) 'issue72.windows_registry_metadata_opt_in_content'
+        if($p -eq $a){
+            # A disposable HKCU fixture proves every page past the old 1050
+            # boundary without changing an installed machine's registry.
+            $path='Software\WindowsAdminMCP-Issue129-'+[guid]::NewGuid().ToString('N')
+            $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($path)
+            try{
+                for($n=0;$n -lt 1061;$n++){$key.SetValue(('value-{0:D4}' -f $n),'fixture')}
+                $key.Close()
+                $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $offset=0;$pages=0;$lastOffset=0
+                while($true){
+                    Send $p (5000+$pages) 'tools/call' @{name='windows.system_query';arguments=@{
+                        kind='REGISTRY';registry_hive='CURRENT_USER';registry_path=$path;page_size=50;offset=$offset
+                    };_meta=$meta}
+                    $part=(Receive $p (5000+$pages)).structuredContent
+                    if($part.status -ne 'COMPLETED'){throw "REGISTRY_PAGE_FAILED $($part.status)"}
+                    foreach($entry in @($part.registry_entries)){
+                        if(-not $seen.Add([string]$entry.name)){throw 'REGISTRY_PAGE_DUPLICATE'}
+                    }
+                    if(-not $part.Contains('next_offset')){break}
+                    $lastOffset=$offset;$offset=[int]$part.next_offset
+                    $pages++
+                    if($pages -gt 30){throw 'REGISTRY_PAGE_UNBOUNDED'}
+                }
+                Assert ($seen.Count -eq 1061 -and $lastOffset -ge 1000 -and $pages -ge 21) 'issue129.registry_1061_entries_to_eof'
+            }finally{
+                $key.Dispose()
+                [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($path,$false)
+            }
+        }
         Send $p 48 'tools/call' @{name='windows.system_query';arguments=@{kind='SCHEDULED_TASKS';task_folder='\';page_size=5};_meta=$meta}
         $scheduled=(Receive $p 48).structuredContent
         Assert ($scheduled.status -eq 'COMPLETED' -and $scheduled.kind -eq 'SCHEDULED_TASKS' -and
@@ -261,7 +313,7 @@ try{
     Send $a 203 'tools/call' @{name='windows.invoke_locator';arguments=@{window_id='bad';action='INVOKE';name='OK'};_meta=$meta}
     $invalidLocator=(Receive $a 203).structuredContent
     Assert ($invalidLocator.status -eq 'INVALID_ARGUMENT') 'issue56.locator_rejects_bad_window'
-    Send $a 76 'tools/call' @{name='windows.chrome_connection';arguments=@{action='REQUEST';window_id='bad';expected_profile='Profile 5'};_meta=$meta}
+    Send $a 76 'tools/call' @{name='windows.chrome_connection';arguments=@{action='REQUEST';window_id='bad';expected_profile='Profile 21'};_meta=$meta}
     $badConnection=(Receive $a 76).structuredContent
     Assert ($badConnection.status -eq 'INVALID_ARGUMENT' -and $badConnection.state -eq 'NOT_REQUESTED') 'chrome.invalid_window_cannot_request_consent'
     Send $a 77 'tools/call' @{name='windows.chrome_connection';arguments=@{action='LIST'};_meta=$meta}
@@ -676,13 +728,13 @@ try{
     }finally{if(-not $doctorProc.HasExited){$doctorProc.Kill($true);$doctorProc.WaitForExit()};$doctorProc.Dispose()}
     $doctor=$rawDoctor|ConvertFrom-Json -AsHashtable
     Assert ($doctor.schemaVersion -eq 2 -and $doctor.status -eq 'DEGRADED' -and $doctorExit -eq 1) 'r6.doctor_reports_isolated_install_degraded'
-    Assert ($doctor.service.service_pid -eq (Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId -and $doctor.store.schemaVersion -eq 4) 'r6.doctor_authoritative_service_store'
+    Assert ($doctor.service.service_pid -eq (Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId -and $doctor.store.schemaVersion -eq 5) 'r6.doctor_authoritative_service_store'
     Assert ($doctor.store.total -gt 0 -and $doctor.store.waitingForReboot -eq 0 -and $doctor.store.needsReconciliation -ge 1) 'r6.doctor_total_state_counts'
     Assert ($doctor.localOperationalReady -and $doctor.reconciliationCount -ge 1 -and
         $doctor.externalAcceptanceStatus -eq 'NOT_TESTED') 'r6.doctor_operational_ready_despite_historical_reconciliation'
     Assert (@($doctor.checks|Where-Object {$_.component -eq 'Remote' -and $_.status -eq 'NOT_TESTED'}).Count -eq 1) 'r6.doctor_no_false_remote_acceptance'
     Assert ($doctor.toolCatalog.source -eq 'SERVER_ASSEMBLY_METADATA' -and
-        $doctor.toolCatalog.tool_count -eq 24 -and $doctor.toolCatalog.structured_tool_count -eq 23 -and
+        $doctor.toolCatalog.tool_count -eq 24 -and $doctor.toolCatalog.structured_tool_count -eq 24 -and
         $doctor.toolCatalog.native_dto_result_count -eq 22 -and
         @($doctor.toolCatalog.tool_names|Where-Object {$_ -eq 'windows.tcp_connections'}).Count -eq 1 -and
         @($doctor.toolCatalog.tool_names|Where-Object {$_ -eq 'windows.chrome_cdp'}).Count -eq 1) 'r6.doctor_v2_declared_native_tool_inventory'

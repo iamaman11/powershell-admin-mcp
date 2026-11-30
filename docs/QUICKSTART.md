@@ -60,7 +60,12 @@ transaction across separate `offset` pages; retry the read-only query if the
 socket table changes materially. No network connection is initiated.
 For `EVENT_LOG`, select `event_log=APPLICATION|SYSTEM|SECURITY` and optionally
 `event_id` (0–65535); results expose event identity, provider, level and time,
-not event messages. The newest events come first and offsets are bounded to 200.
+not event messages. The newest events come first. Use `next_cursor` as the
+following `cursor` (with `offset=0`) to resume from a stable Event Log bookmark;
+`POSITION_LOST` requires starting a new read if the journal was cleared.
+Numeric offsets up to 100000 remain available for one-off reads, but do not
+protect against records inserted between pages. Registry and task offsets
+also extend to 100000; their live lists may change across requests.
 For `REGISTRY`, specify `registry_hive=LOCAL_MACHINE|CURRENT_USER|USERS|CLASSES_ROOT|CURRENT_CONFIG`
 and a hive-relative `registry_path`. It lists immediate subkeys/value names;
 `registry_view=DEFAULT|REGISTRY32|REGISTRY64` selects the view. Value content

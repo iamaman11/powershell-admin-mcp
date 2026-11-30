@@ -149,8 +149,7 @@ internal static class UserWorker
                 }
             }
             var result=await running;
-            // Retain the old durable result format. Stage is already a string
-            // in schema 4; never add unknown properties to the strict reader.
+            // Result metadata remains separate from potentially large output.
             // Only attribute a runner-observed cancellation to a stop signal,
             // never replace a real exit or a separate stream-drain failure.
             watchdog.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -163,7 +162,14 @@ internal static class UserWorker
                 result=result with {Stage="USER_"+signal};
             if(!stop.IsCancellationRequested)
             {
-                var ack=await ConfirmCompletionAsync(work,result,request,readback,stop);
+                bool upload=result.Stdout.Length>PowerShellRunner.OutputPageChars ||
+                    result.Stderr.Length>PowerShellRunner.OutputPageChars;
+                if(upload)
+                {
+                    await UploadStreamAsync(work,"stdout",result.Stdout,request,stop);
+                    await UploadStreamAsync(work,"stderr",result.Stderr,request,stop);
+                }
+                var ack=await ConfirmCompletionAsync(work,result,request,readback,stop,upload);
                 if(ack is not null)Report(work,"USER_COMPLETION_UNCONFIRMED",ack);
             }
         }
@@ -174,14 +180,32 @@ internal static class UserWorker
         }
     }
 
+    private static async Task UploadStreamAsync(UserWork work,string stream,string content,
+        Func<WorkerRequest,CancellationToken,Task<AdminResponse>> request,CancellationToken stop)
+    {
+        for(int offset=0;offset<content.Length;)
+        {
+            int length=Math.Min(PowerShellRunner.OutputPageChars,content.Length-offset);
+            if(offset+length<content.Length && char.IsHighSurrogate(content[offset+length-1]))length--;
+            var piece=new WorkerRequest(WorkerAction.chunk,work.LeaseId,Stream:stream,Offset:offset,
+                Text:content.Substring(offset,length));
+            var ack=await request(piece,stop);
+            if(ack.Code!=StatusCode.OK && IsTransient(ack.Code))ack=await request(piece,stop);
+            if(ack.Code!=StatusCode.OK || ack.Worker is not {Status:StatusCode.OK})
+                throw new InvalidOperationException("USER_OUTPUT_UPLOAD_UNCONFIRMED: "+ack.Code);
+            offset+=length;
+        }
+    }
+
     // The coordinator has exactly one immutable result per step. Retry the same
     // completion request, never the command. A lost ACK after commit is verified
     // against that exact step and payload through the existing durable logs API.
     internal static async Task<AdminResponse?> ConfirmCompletionAsync(UserWork work,ExecutionResult result,
         Func<WorkerRequest,CancellationToken,Task<AdminResponse>> request,
-        Func<UserWork,CancellationToken,Task<ExecutionResult?>>? readback,CancellationToken stop)
+        Func<UserWork,CancellationToken,Task<ExecutionResult?>>? readback,CancellationToken stop,bool uploadedOutput=false)
     {
-        var completion=new WorkerRequest(WorkerAction.complete,work.LeaseId,result);
+        var completion=new WorkerRequest(WorkerAction.complete,work.LeaseId,
+            uploadedOutput?result with {Stdout="",Stderr=""}:result,UploadedOutput:uploadedOutput);
         var ack=await request(completion,stop);
         for(int attempt=0;;attempt++)
         {
@@ -198,9 +222,22 @@ internal static class UserWorker
     private static async Task<ExecutionResult?> ReadCompletion(UserWork work,CancellationToken stop)
     {
         var response=await AdminTools.Job(JobAction.logs,job_id:work.JobId,step_index:work.Step,cancellationToken:stop);
-        return response.Status==StatusCode.OK && response.Job is {} job &&
-            job.JobId==work.JobId && job.ResultStep==work.Step &&
-            job.Execution is {AuditPersisted:true,ExecutionContext:CommandContext.USER} saved?saved:null;
+        if(response.Status!=StatusCode.OK || response.Job is not {} current ||
+            current.JobId!=work.JobId || current.ResultStep!=work.Step ||
+            current.Execution is not {AuditPersisted:true,ExecutionContext:CommandContext.USER} first)return null;
+        var stdout=new System.Text.StringBuilder(first.Stdout);
+        var stderr=new System.Text.StringBuilder(first.Stderr);
+        int? nextOut=first.StdoutNextOffset,nextErr=first.StderrNextOffset;
+        while(nextOut is not null || nextErr is not null)
+        {
+            response=await AdminTools.Job(JobAction.logs,job_id:work.JobId,step_index:work.Step,
+                stdout_offset:nextOut??stdout.Length,stderr_offset:nextErr??stderr.Length,cancellationToken:stop);
+            if(response.Status!=StatusCode.OK || response.Job?.Execution is not {} page)return null;
+            stdout.Append(page.Stdout);stderr.Append(page.Stderr);
+            nextOut=page.StdoutNextOffset;nextErr=page.StderrNextOffset;
+        }
+        return first with {Stdout=stdout.ToString(),Stderr=stderr.ToString(),
+            StdoutTotalChars=null,StderrTotalChars=null,StdoutNextOffset=null,StderrNextOffset=null};
     }
 
     internal static bool CompletionMatches(ExecutionResult submitted,ExecutionResult saved)
