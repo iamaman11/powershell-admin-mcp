@@ -869,7 +869,7 @@ internal static class ChromeAcceptanceFixture
             "0" + new string('}', 40);
         string windowId = WindowCatalog.FormatId(new WindowIdentity(
             12345, 4242, 133700000000000000, 1));
-        var request = new ChromeProtocolRequest(windowId, "Profile 5",
+        var request = new ChromeProtocolRequest(windowId, "Profile 21",
             ChromeProtocolAction.CALL, Method: "Browser.getVersion", ParametersJson: "{}");
         if (!Good(null) || !Good("{}") || !Good("{\"params\":{\"nested\":[true,2]}}") ||
             !Bad("[]", "PARAMETERS_MUST_BE_JSON_OBJECT") ||

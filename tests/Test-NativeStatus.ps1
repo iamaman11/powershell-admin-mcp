@@ -313,7 +313,7 @@ try{
     Send $a 203 'tools/call' @{name='windows.invoke_locator';arguments=@{window_id='bad';action='INVOKE';name='OK'};_meta=$meta}
     $invalidLocator=(Receive $a 203).structuredContent
     Assert ($invalidLocator.status -eq 'INVALID_ARGUMENT') 'issue56.locator_rejects_bad_window'
-    Send $a 76 'tools/call' @{name='windows.chrome_connection';arguments=@{action='REQUEST';window_id='bad';expected_profile='Profile 5'};_meta=$meta}
+    Send $a 76 'tools/call' @{name='windows.chrome_connection';arguments=@{action='REQUEST';window_id='bad';expected_profile='Profile 21'};_meta=$meta}
     $badConnection=(Receive $a 76).structuredContent
     Assert ($badConnection.status -eq 'INVALID_ARGUMENT' -and $badConnection.state -eq 'NOT_REQUESTED') 'chrome.invalid_window_cannot_request_consent'
     Send $a 77 'tools/call' @{name='windows.chrome_connection';arguments=@{action='LIST'};_meta=$meta}

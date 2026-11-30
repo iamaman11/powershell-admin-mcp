@@ -455,7 +455,7 @@ internal static partial class WindowChromeCdp
     // an inferred profile from a tab title. A missing/ambiguous button fails closed.
     // Chrome's native accessibility label often appends account details. A
     // delimited exact profile name is acceptable; a substring or prefix of
-    // another profile (Valer vs Valery) is not.
+    // another profile (ExampleProfile vs ExampleProfiler) is not.
     internal static bool ProfileLabelMatches(string label, string expected)
     {
         if (string.Equals(label, expected, StringComparison.OrdinalIgnoreCase)) return true;

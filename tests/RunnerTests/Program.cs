@@ -1114,15 +1114,15 @@ Check(WindowInspector.ValidArguments(testWindowId, 0, 1) &&
 Check(!WindowInspector.ValidArguments(testWindowId, 16, 50,
         scope: WindowInspectScope.TABS) &&
     WindowInspector.ValidArguments(testWindowId, 16, 50,
-        scope: WindowInspectScope.TABS, expectedProfile: "Valer") &&
+        scope: WindowInspectScope.TABS, expectedProfile: "ExampleProfile") &&
     WindowInspector.ValidArguments(testWindowId, 16, 50,
         scope: WindowInspectScope.TAB, tabId: "0123456789abcdef0123456789abcdef",
-        expectedProfile: "Valer") &&
+        expectedProfile: "ExampleProfile") &&
     WindowInspector.ValidArguments(testWindowId, 16, 50,
-        scope: WindowInspectScope.TAB, expectedProfile: "Valer",
+        scope: WindowInspectScope.TAB, expectedProfile: "ExampleProfile",
         expectedOrigin: "https://example.com") &&
     !WindowInspector.ValidArguments(testWindowId, 16, 50,
-        scope: WindowInspectScope.TAB, expectedProfile: "Valer") &&
+        scope: WindowInspectScope.TAB, expectedProfile: "ExampleProfile") &&
     !WindowInspector.ValidArguments(testWindowId, 16, 50,
         scope: WindowInspectScope.TAB, tabId: "invalid") &&
     !WindowInspector.ValidArguments(testWindowId, 16, 50,
@@ -1156,13 +1156,13 @@ Check(WindowInspector.ValidArguments(testWindowId, 16, 50,
         StringComparison.Ordinal),
     "chrome.exact_browser_window_tab_inspection_contract");
 Check(WindowInspector.ValidArguments(testWindowId, 16, 50,
-        scope: WindowInspectScope.TABS, expectedProfile: "Valer",
+        scope: WindowInspectScope.TABS, expectedProfile: "ExampleProfile",
         expectedOrigin: "https://example.com") &&
     WindowInspector.ValidArguments(testWindowId, 16, 50,
         scope: WindowInspectScope.TAB, tabId: "0123456789abcdef0123456789abcdef",
-        expectedProfile: "Valer", expectedUrl: "https://example.com/form?a=1") &&
+        expectedProfile: "ExampleProfile", expectedUrl: "https://example.com/form?a=1") &&
     WindowInspector.ValidArguments(testWindowId, 16, 50,
-        scope: WindowInspectScope.WINDOW, expectedProfile: "Valer") &&
+        scope: WindowInspectScope.WINDOW, expectedProfile: "ExampleProfile") &&
     !WindowInspector.ValidArguments(testWindowId, 16, 50,
         scope: WindowInspectScope.WINDOW, expectedOrigin: "https://example.com") &&
     !WindowInspector.ValidArguments(testWindowId, 16, 50,
@@ -1343,7 +1343,7 @@ Check(WindowAction.Valid(new WindowActionRequest(testWindowId, freshElementId,
         ExpectedChange: WindowExpectedChange.APPEARS, ExpectedKind: WindowExpectedKind.UIA_ELEMENT,
         ExpectedValue: "next")) &&
     WindowAction.Valid(new WindowActionRequest(testWindowId, freshElementId,
-        WindowActionKind.INVOKE, null, ExpectedProfile: "Valer")) &&
+        WindowActionKind.INVOKE, null, ExpectedProfile: "ExampleProfile")) &&
     !WindowAction.Valid(new WindowActionRequest(testWindowId, freshElementId,
         WindowActionKind.INVOKE, null, ExpectedUrl: "https://example.com")) &&
     WindowAction.Valid(new WindowActionRequest(testWindowId, freshElementId,
@@ -1356,12 +1356,12 @@ Check(WindowAction.Valid(new WindowActionRequest(testWindowId, freshElementId,
     !WindowAction.Valid(new WindowActionRequest(testWindowId, freshElementId,
         WindowActionKind.INVOKE, null, ObservationTimeoutMs: 16000)),
     "windows.value_postcondition_and_browser_scope_are_typed");
-Check(WindowChromeCdp.ProfileLabelMatches("Valer", "Valer") &&
-    WindowChromeCdp.ProfileLabelMatches("Valer (signed in)", "Valer") &&
-    WindowChromeCdp.ProfileLabelMatches("Profile: Valer, signed in", "Valer") &&
-    !WindowChromeCdp.ProfileLabelMatches("Valery (signed in)", "Valer") &&
-    !WindowChromeCdp.ProfileLabelMatches("Another Valer", "Valer") &&
-    !WindowChromeCdp.ProfileLabelMatches("Valer test profile", "Valer"),
+Check(WindowChromeCdp.ProfileLabelMatches("ExampleProfile", "ExampleProfile") &&
+    WindowChromeCdp.ProfileLabelMatches("ExampleProfile (signed in)", "ExampleProfile") &&
+    WindowChromeCdp.ProfileLabelMatches("Profile: ExampleProfile, signed in", "ExampleProfile") &&
+    !WindowChromeCdp.ProfileLabelMatches("ExampleProfiler (signed in)", "ExampleProfile") &&
+    !WindowChromeCdp.ProfileLabelMatches("Another ExampleProfile", "ExampleProfile") &&
+    !WindowChromeCdp.ProfileLabelMatches("ExampleProfile test profile", "ExampleProfile"),
     "chrome.profile_delimiters_are_unambiguous");
 using (var self = Process.GetCurrentProcess())
 {
@@ -1373,76 +1373,76 @@ using (var self = Process.GetCurrentProcess())
         !verified && invalidWindow == ChromeProfileCatalog.ChromeProfileReadCode.STALE_WINDOW,
         "chrome.native_profile_probe_reports_typed_pre_dispatch_failure");
 }
-var plainAvatar = ChromeProfileCatalog.ParseAvatar("Valer");
-var emailAvatar = ChromeProfileCatalog.ParseAvatar("Васил (vasilinn9@gmail.com)");
-Check(plainAvatar is { Name: "Valer", Account: null } &&
-    emailAvatar is { Name: "Васил", Account: "vasilinn9@gmail.com" } &&
-    ChromeProfileCatalog.ParseAvatar("Valery")?.Name != "Valer" &&
+var plainAvatar = ChromeProfileCatalog.ParseAvatar("ExampleProfile");
+var emailAvatar = ChromeProfileCatalog.ParseAvatar("Test Person (person@example.test)");
+Check(plainAvatar is { Name: "ExampleProfile", Account: null } &&
+    emailAvatar is { Name: "Test Person", Account: "person@example.test" } &&
+    ChromeProfileCatalog.ParseAvatar("ExampleProfiler")?.Name != "ExampleProfile" &&
     ChromeProfileCatalog.ParseAvatar("Invalid (not an email)")?.Account is null &&
     ChromeProfileCatalog.ParseAvatar(new string('x', 201)) is null,
     "chrome.native_avatar_profile_and_account_are_observed_not_inferred");
 using (var profileFixture = System.Text.Json.JsonDocument.Parse("""
     {"profile":{"info_cache":{
-      "Profile 5":{"name":"Valer","user_name":"pvisakp@gmail.com"},
-      "Profile 7":{"name":"example@domain.test","user_name":""},
+      "Profile 21":{"name":"ExampleProfile","user_name":"primary@example.test"},
+      "Profile 7":{"name":"label@example.test","user_name":""},
       "Profile 8":{"name":"No email","user_name":""},
-      "Profile 9":{"name":"Valer","user_name":""}
+      "Profile 9":{"name":"ExampleProfile","user_name":""}
     }}}
     """))
 {
     var profiles = ChromeProfileCatalog.ParseInfoCache(profileFixture.RootElement);
     var unique = profiles.Take(3).ToArray();
-    var signedIn = ChromeProfileCatalog.ResolveMetadata("Valer", null, unique);
-    var ambiguous = ChromeProfileCatalog.ResolveMetadata("Valer", null, profiles);
-    var address = ChromeProfileCatalog.ResolveMetadata("irrelevant", "pvisakp@gmail.com", profiles);
-    var missingAddress = ChromeProfileCatalog.ResolveMetadata("Valer", "other@domain.test", profiles);
-    Check(profiles.Length == 4 && signedIn?.Id == "Profile 5" &&
-        signedIn.Email == "pvisakp@gmail.com" &&
+    var signedIn = ChromeProfileCatalog.ResolveMetadata("ExampleProfile", null, unique);
+    var ambiguous = ChromeProfileCatalog.ResolveMetadata("ExampleProfile", null, profiles);
+    var address = ChromeProfileCatalog.ResolveMetadata("irrelevant", "primary@example.test", profiles);
+    var missingAddress = ChromeProfileCatalog.ResolveMetadata("ExampleProfile", "secondary@example.test", profiles);
+    Check(profiles.Length == 4 && signedIn?.Id == "Profile 21" &&
+        signedIn.Email == "primary@example.test" &&
         signedIn.Source == ChromeProfileEmailSource.SIGNED_IN_ACCOUNT &&
         profiles[1].Source == ChromeProfileEmailSource.PROFILE_NAME &&
         profiles[2].Email is null && profiles[2].Source == ChromeProfileEmailSource.NOT_AVAILABLE &&
-        ambiguous is null && address?.Id == "Profile 5" && missingAddress is null &&
+        ambiguous is null && address?.Id == "Profile 21" && missingAddress is null &&
         ChromeProfileCatalog.MatchesSelector(new(null, signedIn.Id, signedIn.Name,
-            signedIn.Email, signedIn.Source, null, null), "pvisakp@gmail.com") &&
+            signedIn.Email, signedIn.Source, null, null), "primary@example.test") &&
         ChromeProfileCatalog.MatchesSelector(new(null, signedIn.Id, signedIn.Name,
-            signedIn.Email, signedIn.Source, null, null), "Profile 5"),
+            signedIn.Email, signedIn.Source, null, null), "Profile 21"),
         "chrome.profile_selection_uses_exact_native_identity_and_email_provenance");
 
     var openProfiles = new ChromeProfileInfo[]
     {
-        new(testWindowId, "Profile 5", "Valer", "pvisakp@gmail.com",
+        new(testWindowId, "Profile 21", "ExampleProfile", "primary@example.test",
             ChromeProfileEmailSource.SIGNED_IN_ACCOUNT, 4242, 1),
         new(WindowCatalog.FormatId(testWindowIdentity with { Handle = 0x22222 }),
-            "Profile 9", "Valer", "other@domain.test",
+            "Profile 9", "ExampleProfile", "secondary@example.test",
             ChromeProfileEmailSource.SIGNED_IN_ACCOUNT, 4242, 1),
         new(WindowCatalog.FormatId(testWindowIdentity with { Handle = 0x33333 }),
-            "Profile 10", "Team QA", "qa@domain.test",
+            "Profile 10", "Team QA", "qa@example.test",
             ChromeProfileEmailSource.SIGNED_IN_ACCOUNT, 4242, 1),
-        new(null, "Profile 8", "Closed", "closed@domain.test",
+        new(null, "Profile 8", "Closed", "closed@example.test",
             ChromeProfileEmailSource.SIGNED_IN_ACCOUNT, null, null)
     };
-    Check(ChromeProfileCatalog.OpenMatches(openProfiles, "pvisakp@gmail.com").Length == 1 &&
-        ChromeProfileCatalog.OpenMatches(openProfiles, "Valer").Length == 2 &&
+    Check(ChromeProfileCatalog.OpenMatches(openProfiles, "primary@example.test").Length == 1 &&
+        ChromeProfileCatalog.OpenMatches(openProfiles, "ExampleProfile").Length == 2 &&
         ChromeProfileCatalog.OpenMatches(openProfiles, "Team QA").Length == 1 &&
-        ChromeProfileCatalog.OpenMatches(openProfiles, "qa@domain.test").Length == 1 &&
-        ChromeProfileCatalog.OpenMatches(openProfiles, "closed@domain.test").Length == 0,
+        ChromeProfileCatalog.OpenMatches(openProfiles, "qa@example.test").Length == 1 &&
+        ChromeProfileCatalog.OpenMatches(openProfiles, "closed@example.test").Length == 0,
         "chrome.all_profile_selectors_use_unique_open_windows_without_special_cases");
 }
 Check(ChromeConnectionTools.ValidArguments(ChromeConnectionAction.LIST, null, null) &&
     !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.LIST, null, null, true) &&
-    !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.LIST, testWindowId, "Valer") &&
-    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId, "Valer") &&
-    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId, "Valer", true) &&
-    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, null, "pvisakp@gmail.com") &&
-    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, null, "pvisakp@gmail.com") &&
-    !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, testWindowId, "Valer", true) &&
-    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, testWindowId, "Valer") &&
-    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.DISCONNECT, testWindowId, "Valer") &&
+    !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.LIST, testWindowId, "ExampleProfile") &&
+    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId, "ExampleProfile") &&
+    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId, "ExampleProfile", true) &&
+    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, null, "primary@example.test") &&
+    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, null, "primary@example.test") &&
+    !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, testWindowId, "ExampleProfile", true) &&
+    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, testWindowId, "ExampleProfile") &&
+    ChromeConnectionTools.ValidArguments(ChromeConnectionAction.DISCONNECT, testWindowId, "ExampleProfile") &&
     !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId, null) &&
-    !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, "invalid", "Valer") &&
-    !ChromeConnectionTools.ValidArguments((ChromeConnectionAction)99, testWindowId, "Valer"),
+    !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.STATUS, "invalid", "ExampleProfile") &&
+    !ChromeConnectionTools.ValidArguments((ChromeConnectionAction)99, testWindowId, "ExampleProfile"),
     "chrome.connection_action_schema_rejects_ambiguous_profile_selection");
-var connectRequest = new ChromeConnectionRequest(testWindowId, "Valer", ChromeConnectionAction.REQUEST);
+var connectRequest = new ChromeConnectionRequest(testWindowId, "ExampleProfile", ChromeConnectionAction.REQUEST);
 var managedConnection = connectRequest with { Mode = ChromeConnectionMode.MANAGED_BROWSER,
     ManagedProfileId = "work-1" };
 Check(ChromeManagedProfile.ValidId("work-1") && !ChromeManagedProfile.ValidId("../bad") &&
@@ -1450,17 +1450,17 @@ Check(ChromeManagedProfile.ValidId("work-1") && !ChromeManagedProfile.ValidId(".
     ChromeManagedProfile.DataDirectory("work-1") == Path.Combine(
         ChromeManagedProfile.Root, "work-1") &&
     ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId,
-        "Valer", false, ChromeConnectionMode.MANAGED_BROWSER, "work-1") &&
+        "ExampleProfile", false, ChromeConnectionMode.MANAGED_BROWSER, "work-1") &&
     !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId,
-        "Valer", true, ChromeConnectionMode.MANAGED_BROWSER, "work-1") &&
+        "ExampleProfile", true, ChromeConnectionMode.MANAGED_BROWSER, "work-1") &&
     !ChromeConnectionTools.ValidArguments(ChromeConnectionAction.REQUEST, testWindowId,
-        "Valer", false, ChromeConnectionMode.MANAGED_BROWSER, "../bad") &&
+        "ExampleProfile", false, ChromeConnectionMode.MANAGED_BROWSER, "../bad") &&
     new ChromeBrokerRequest(Connection: managedConnection).Valid &&
     System.Text.Json.JsonSerializer.Serialize(managedConnection, PipeWire.Json)
         .Contains("\"mode\":\"MANAGED_BROWSER\"", StringComparison.Ordinal),
     "chrome.managed_mode_is_typed_and_confined_to_owned_profile_root");
 var sampleTabId = "0123456789abcdef0123456789abcdef";
-var chromeTabRequest = new ChromeTabRequest(testWindowId, "Valer", ChromeTabAction.NAVIGATE,
+var chromeTabRequest = new ChromeTabRequest(testWindowId, "ExampleProfile", ChromeTabAction.NAVIGATE,
     sampleTabId, "https://example.com/");
 var chromeTabWire = System.Text.Json.JsonSerializer.Serialize(chromeTabRequest, PipeWire.Json);
 var browserScopedTabRequest = chromeTabRequest with
@@ -1511,8 +1511,8 @@ Check(WindowChromeCdp.ValidTabRequest(chromeTabRequest) &&
     new ChromeTabResult(ChromeTabCode.TARGET_AMBIGUOUS, ChromeTabAction.LIST).NextStep ==
         ChromeTabNextStep.LIST_BROWSER_TABS,
     "chrome.typed_tab_lifecycle_requires_exact_target_url_and_never_retries_unknown_effect");
-var invalidTabCall = await ChromeTabTools.ChromeTab("bad", "Valer", ChromeTabAction.LIST);
-var unconfirmedTabCall = await ChromeTabTools.ChromeTab(testWindowId, "Valer",
+var invalidTabCall = await ChromeTabTools.ChromeTab("bad", "ExampleProfile", ChromeTabAction.LIST);
+var unconfirmedTabCall = await ChromeTabTools.ChromeTab(testWindowId, "ExampleProfile",
     ChromeTabAction.CLOSE, sampleTabId, confirm: false);
 Check(invalidTabCall.Status == ChromeTabCode.INVALID_ARGUMENT &&
     unconfirmedTabCall.Status == ChromeTabCode.CONFIRMATION_REQUIRED &&
@@ -1558,7 +1558,7 @@ var connectReply = new ChromeConnectionResult(ChromeConnectionCode.OK,
 Check(new ChromeBrokerRequest(Connection: connectRequest).Valid &&
     !new ChromeBrokerRequest(Connection: connectRequest, Inspect: new(testWindowId, 16, 50,
         null, null, 0, false, null, null, 0, WindowInspectScope.TABS,
-        ExpectedProfile: "Valer")).Valid &&
+        ExpectedProfile: "ExampleProfile")).Valid &&
     WindowChromeBroker.ReplyMatches(new(Connection: connectRequest), new(Connection: connectReply)) &&
     !WindowChromeBroker.ReplyMatches(new(Connection: connectRequest),
         new(Inspect: new(WindowInspectCode.COMPLETED, []))) &&
@@ -1664,7 +1664,7 @@ string freshTabRef = "c1:" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToSt
     ":0123456789abcdef0123456789abcdef:1:loader:0123456789abcdef0123456789abcdef";
 string secondTabRef = freshTabRef.Replace(":1:loader:", ":2:loader:", StringComparison.Ordinal);
 var chromeAction = new WindowActionRequest(testWindowId, freshTabRef,
-    WindowActionKind.CLICK, null, ExpectedProfile: "Valer");
+    WindowActionKind.CLICK, null, ExpectedProfile: "ExampleProfile");
 var browserScopedAction = chromeAction with
 {
     BrowserWindowId = 13, InputMode = WindowInputMode.CDP_ONLY,
@@ -1707,7 +1707,7 @@ Check(WindowAction.Valid(chromeAction with { Action = WindowActionKind.DRAG,
         true).UrlComponentsRedacted,
     "chrome.cdp_drag_and_file_inputs_have_exact_typed_contracts");
 var chromeUiaAction = new WindowActionRequest(testWindowId, freshElementId,
-    WindowActionKind.CLICK, null, ExpectedProfile: "Valer");
+    WindowActionKind.CLICK, null, ExpectedProfile: "ExampleProfile");
 string expiredStamp = DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeMilliseconds().ToString("x");
 string staleElementId = "e1:" + expiredStamp + ":0123456789abcdef0123456789abcdef";
 string staleTabRef = "c1:" + expiredStamp +
@@ -1732,9 +1732,9 @@ Check(WindowChromeCdp.ValidTabElementRef(freshTabRef) && WindowAction.Valid(chro
     !new ChromeBrokerRequest(Action: chromeAction with { ExpectedProfile = null }).Valid &&
     !new ChromeBrokerRequest(Action: chromeUiaAction with { ResolveOnly = true }).Valid &&
     new ChromeBrokerRequest(Inspect: new(testWindowId, 16, 50, null, null, 0,
-        false, null, null, 0, WindowInspectScope.TABS, ExpectedProfile: "Valer")).Valid &&
+        false, null, null, 0, WindowInspectScope.TABS, ExpectedProfile: "ExampleProfile")).Valid &&
     !new ChromeBrokerRequest(Inspect: new(testWindowId, 16, 50, null, null, 0,
-        false, null, null, 0, WindowInspectScope.WINDOW, ExpectedProfile: "Valer")).Valid &&
+        false, null, null, 0, WindowInspectScope.WINDOW, ExpectedProfile: "ExampleProfile")).Valid &&
     WindowChromeBroker.SameBrowser(testWindowId, testWindowId) &&
     WindowChromeBroker.SameBrowser(testWindowId, WindowCatalog.FormatId(
         testWindowIdentity with { Handle = 0x99999 })) &&
@@ -1751,13 +1751,13 @@ Check(WindowChromeBroker.ReplyMatches(new(Action: chromeAction, TraceId: trace),
     !WindowChromeBroker.ReplyMatches(new(Action: chromeAction, TraceId: trace),
         new(Action: new(WindowActionCode.COMPLETED), TraceId: Guid.NewGuid().ToString("N"))) &&
     WindowChromeBroker.ExchangeTimeoutMs(new(Inspect: new(testWindowId,16,50,null,null,0,
-        false,null,null,0,WindowInspectScope.TAB,ExpectedProfile:"Valer",
+        false,null,null,0,WindowInspectScope.TAB,ExpectedProfile:"ExampleProfile",
         ExpectedOrigin:"https://example.com")),false) >= 24000 &&
     WindowChromeBroker.ExchangeTimeoutMs(new(Action:chromeAction),false) >=
         chromeAction.ObservationTimeoutMs+9000 &&
     new WindowActionResult(WindowActionCode.LOCATOR_TIMEOUT).SafeToRetry,
     "chrome.trace_identity_and_locator_only_timeout_are_typed");
-var protocolDescribe = new ChromeProtocolRequest(testWindowId, "Profile 5",
+var protocolDescribe = new ChromeProtocolRequest(testWindowId, "Profile 21",
     ChromeProtocolAction.DESCRIBE, Domain:"Page", PageSize:20);
 var protocolVersion = new ChromeProtocolRequest(testWindowId, "Profile 9",
     ChromeProtocolAction.CALL, Method:"Browser.getVersion", ParametersJson:"{}",
@@ -4051,7 +4051,8 @@ try
     foreach(string errorScript in new[]{
         "[Console]::Error.Write(('e'*15999))",
         "[Console]::Error.Write(('e'*16000))",
-        "[Console]::Out.Write(('o'*30000)); [Console]::Error.Write(('e'*30000))"})
+        "[Console]::Out.Write(('o'*30000)); [Console]::Error.Write(('e'*30000))",
+        "[Console]::Out.Write(('o'*1048576)); [Console]::Error.Write(('e'*1048576))"})
     {
         string key="bounded-output-"+Guid.NewGuid().ToString("N");
         routing.DispatchWorker(new(WorkerAction.poll),owner);
@@ -4100,8 +4101,9 @@ try
             "h1.full_output_paged_without_rerun");
         using var reopened=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance);
         reopened.Initialize(Path.Combine(routingRoot,"jobs.db"));
-        Check(reopened.Dispatch(new(AdminOperation.Job,JobAction.logs,Key:key,StderrOffset:Math.Min(16000,actual.Stderr.Length)),"fixture",owner.Sid,owner)
-            .Job?.Execution?.Stderr==actual.Stderr[Math.Min(16000,actual.Stderr.Length)..],
+        int tailStart=Math.Min(16000,actual.Stderr.Length);
+        Check(reopened.Dispatch(new(AdminOperation.Job,JobAction.logs,Key:key,StderrOffset:tailStart),"fixture",owner.Sid,owner)
+            .Job?.Execution?.Stderr==actual.Stderr.Substring(tailStart,Math.Min(PowerShellRunner.OutputPageChars,actual.Stderr.Length-tailStart)),
             "h1.output_survives_store_reopen");
     }
 }

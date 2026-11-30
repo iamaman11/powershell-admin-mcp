@@ -87,6 +87,19 @@ jobs:
             }
           }
           Write-Host 'POWERSHELL_PARSE=PASS'
+          # All committed examples are portable. Live Windows/Chrome identities
+          # belong to the external acceptance environment, never to the repository.
+          $emailPattern='(?i)[a-z0-9._%+-]+@(?<domain>[a-z0-9.-]+\.[a-z]{2,})'
+          $sourceFiles=git ls-files | Where-Object {$_ -match '\.(cs|ps1|md|json|ya?ml)$'}
+          foreach($sourceFile in $sourceFiles){
+            $content=[System.IO.File]::ReadAllText((Join-Path $PWD $sourceFile))
+            foreach($email in [regex]::Matches($content,$emailPattern)){
+              if($email.Groups['domain'].Value -notmatch '(?i)\.(test|invalid|example)$'){
+                throw "NON_PORTABLE_SOURCE_IDENTITY: $sourceFile"
+              }
+            }
+          }
+          Write-Host 'PORTABLE_TEST_IDENTITIES=PASS'
           ./tests/Test-OperatorUpdate.ps1
           ./tests/Test-CiReuse.ps1
           ./tests/Test-BackupRetention.ps1

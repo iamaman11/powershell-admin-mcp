@@ -1,7 +1,7 @@
 # WindowsAdminMCP: native effect contract acceptance
 
 This is a generic Windows/Chrome contract. No condition is specialized to the
-Valer Chrome profile, staging CRM, Camoufox, or ProfileBridge. Those applications
+a particular Chrome profile, staging CRM, Camoufox, or ProfileBridge. Those applications
 provide separate end-to-end evidence once the native contract passes.
 
 ## One action, four evidence layers
