@@ -214,6 +214,36 @@ try{
             @($registry.registry_entries).Count -gt 0 -and @($registry.registry_entries).Count -le 5 -and
             -not $registry.Contains('scheduled_tasks') -and
             @($registry.registry_entries|Where-Object {$_.Contains('data_text')}).Count -eq 0) 'issue72.windows_registry_metadata_opt_in_content'
+        if($p -eq $a){
+            # A disposable HKCU fixture proves every page past the old 1050
+            # boundary without changing an installed machine's registry.
+            $path='Software\WindowsAdminMCP-Issue129-'+[guid]::NewGuid().ToString('N')
+            $key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($path)
+            try{
+                for($n=0;$n -lt 1061;$n++){$key.SetValue(('value-{0:D4}' -f $n),'fixture')}
+                $key.Close()
+                $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $offset=0;$pages=0;$lastOffset=0
+                while($true){
+                    Send $p (5000+$pages) 'tools/call' @{name='windows.system_query';arguments=@{
+                        kind='REGISTRY';registry_hive='CURRENT_USER';registry_path=$path;page_size=50;offset=$offset
+                    };_meta=$meta}
+                    $part=(Receive $p (5000+$pages)).structuredContent
+                    if($part.status -ne 'COMPLETED'){throw "REGISTRY_PAGE_FAILED $($part.status)"}
+                    foreach($entry in @($part.registry_entries)){
+                        if(-not $seen.Add([string]$entry.name)){throw 'REGISTRY_PAGE_DUPLICATE'}
+                    }
+                    if(-not $part.Contains('next_offset')){break}
+                    $lastOffset=$offset;$offset=[int]$part.next_offset
+                    $pages++
+                    if($pages -gt 30){throw 'REGISTRY_PAGE_UNBOUNDED'}
+                }
+                Assert ($seen.Count -eq 1061 -and $lastOffset -ge 1000 -and $pages -ge 21) 'issue129.registry_1061_entries_to_eof'
+            }finally{
+                $key.Dispose()
+                [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($path,$false)
+            }
+        }
         Send $p 48 'tools/call' @{name='windows.system_query';arguments=@{kind='SCHEDULED_TASKS';task_folder='\';page_size=5};_meta=$meta}
         $scheduled=(Receive $p 48).structuredContent
         Assert ($scheduled.status -eq 'COMPLETED' -and $scheduled.kind -eq 'SCHEDULED_TASKS' -and
