@@ -44,10 +44,30 @@ $operatorPwsh='C:\Program Files\PowerShell\7\pwsh.exe'
 $fixtureTask=[pscustomobject]@{State='Ready';Principal=[pscustomobject]@{UserId='ACME\Admin';LogonType='Interactive';RunLevel='Highest'};
     Actions=@([pscustomobject]@{Execute=$operatorPwsh;Arguments=(New-OperatorArguments $oldScript 'accept' $oldId $oldCommit)})}
 $fixtureReceipt=@{state='COMPLETED';operation_id=$oldId;operation_action='ACCEPT';commit=$oldCommit}
-Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh
+Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit
 Check $true 'operator.bootstrap_can_replace_only_verified_completed_task'
 $fixtureReceipt.state='RUNNING'
-Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_refuses_unconfirmed_previous_effect'
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_refuses_unconfirmed_previous_effect'
+$fixtureTask.Actions[0].Arguments=New-OperatorArguments $oldScript 'update' $oldId $bootstrapCommit
+$fixtureReceipt=@{schema=1;state='FAILED';stage='acquire';operation_id=$oldId;
+    operation_action='REQUEST';commit=$oldCommit;rollback_pending=$false}
+Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit
+Check $true 'operator.bootstrap_recovers_failed_verified_acquisition'
+foreach($unsafeStage in @('drain','maintenance','swap','prepare','start','readiness')){
+    $fixtureReceipt.stage=$unsafeStage
+    Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') "operator.bootstrap_rejects_failed_$unsafeStage"
+}
+$fixtureReceipt.stage='acquire';$fixtureReceipt.rollback_pending=$true
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_rejects_pending_rollback'
+$fixtureReceipt.rollback_pending=$false;$fixtureReceipt.commit=$bootstrapCommit
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_requires_unchanged_installed_commit'
+$fixtureReceipt.commit=$oldCommit;$fixtureReceipt.operation_action='ACCEPT'
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_rejects_failed_acceptance'
+$fixtureReceipt.operation_action='REQUEST';$fixtureReceipt.operation_id=$bootstrapId
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_rejects_mismatched_receipt'
+$fixtureReceipt.operation_id=$oldId
+$fixtureTask.Actions[0].Arguments=New-OperatorArguments $oldScript 'accept' $oldId $oldCommit
+Check (Reject {Assert-BootstrapPrevious $fixtureTask $fixtureReceipt $oldScript 'ACME\Admin' '' $operatorPwsh $oldCommit} 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN') 'operator.bootstrap_requires_previous_update_mode'
 $fixtureReceipt.state='COMPLETED'
 $fixtureTask.Actions[0].Arguments=New-OperatorArguments $bootstrapScript 'update' $bootstrapId $bootstrapCommit
 $fixtureReceipt.operation_id=$bootstrapId;$fixtureReceipt.operation_action='REQUEST';$fixtureReceipt.commit=$bootstrapCommit

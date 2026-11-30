@@ -25,7 +25,8 @@ function Assert-BootstrapSource([string]$target,[string]$directory){
         throw 'BOOTSTRAP_SOURCE_ORIGIN_MISMATCH'
     }
 }
-function Assert-BootstrapPrevious($task,$receipt,[string]$installedUpdater,$user,[string]$sid,[string]$exe){
+function Assert-BootstrapPrevious($task,$receipt,[string]$installedUpdater,$user,[string]$sid,[string]$exe,
+                                  [string]$installedCommit){
     if($null -eq $task){
         if($receipt -and $receipt.state -eq 'RUNNING'){throw 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN'}
         return
@@ -34,11 +35,19 @@ function Assert-BootstrapPrevious($task,$receipt,[string]$installedUpdater,$user
        -not(Test-OperatorDefinition $task $user $exe $installedUpdater $sid)){
         throw 'BOOTSTRAP_EXISTING_OPERATOR_UNTRUSTED_OR_BUSY'
     }
-    if($null -eq $receipt -or $receipt.state -cne 'COMPLETED'){
-        throw 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN'
-    }
+    if($null -eq $receipt){throw 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN'}
     $recordId=[regex]::Match($task.Actions[0].Arguments,'-OperationId ([a-f0-9]{32})$').Groups[1].Value
     if($recordId -cne $receipt.operation_id){throw 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN'}
+    if($receipt.state -ceq 'COMPLETED'){return}
+    # A failed preflight/acquisition has not stopped ingress or modified the
+    # installation. Permit a verified bootstrap to supersede only that exact
+    # failed REQUEST; all later or uncertain effects still require review.
+    if($receipt.state -cne 'FAILED' -or $receipt.stage -cnotin @('preflight','acquire') -or
+       $receipt.operation_action -cne 'REQUEST' -or $receipt.rollback_pending -cne $false -or
+       $receipt.commit -cne $installedCommit -or
+       -not $task.Actions[0].Arguments.Contains(' -Action update -ExpectedCommit ')){
+        throw 'BOOTSTRAP_PREVIOUS_OUTCOME_UNKNOWN'
+    }
 }
 function Assert-BootstrapFinish($task,$receipt,[string]$script,[string]$user,[string]$sid,[string]$exe,
                                 [string]$commit,[string]$operation){
@@ -94,7 +103,7 @@ try{
     if(Test-Path -LiteralPath (Join-Path $root '.rollback/journal.json')){
         throw 'BOOTSTRAP_UNACCEPTED_INSTALL_REQUIRES_REVIEW'
     }
-    Assert-BootstrapPrevious $task $receipt $oldUpdater $identity.Name $identity.User.Value $pwsh
+    Assert-BootstrapPrevious $task $receipt $oldUpdater $identity.Name $identity.User.Value $pwsh $doctor.package.commit
     if($task){Unregister-ScheduledTask -TaskName $taskName -Confirm:$false}
     $arguments=New-OperatorArguments $bootstrapUpdater 'update' $bootstrapOperation $bootstrapCommit
     $taskAction=New-ScheduledTaskAction -Execute $pwsh -Argument $arguments
