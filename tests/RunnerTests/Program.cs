@@ -3233,6 +3233,14 @@ Check(lf.Status==ExecutionState.COMPLETED && lf.Stderr.Length==24000 &&
 var unicodeBoundary=await Run("[Console]::Error.Write(('e'*1048575)+'🚀')");
 Check(unicodeBoundary.Status==ExecutionState.COMPLETED && unicodeBoundary.Stderr==new string('e',1048575) &&
     unicodeBoundary.OutputTruncated,"h1.stderr_surrogate_safe_boundary");
+string unicodePage=new string('x',12344)+"🚀remaining";
+Check(JobCoordinator.TryOutputPage(unicodePage,0,12345,out string firstUnicodePage) &&
+    firstUnicodePage.Length==12344 &&
+    JobCoordinator.TryOutputPage(unicodePage,firstUnicodePage.Length,12345,out string nextUnicodePage) &&
+    firstUnicodePage+nextUnicodePage==unicodePage &&
+    !JobCoordinator.TryOutputPage(unicodePage,12345,5,out _) &&
+    !JobCoordinator.TryOutputPage(unicodePage,12344,1,out _),
+    "issue129.unicode_output_page_preserves_surrogate_pairs");
 var mixedWarnings=await Run("Write-Warning 'fixture'; [Console]::Error.Write(('e'*1048676))");
 Check(mixedWarnings.Status==ExecutionState.COMPLETED && mixedWarnings.Warnings?.Contains("fixture")==true &&
     mixedWarnings.Stderr.Length<PowerShellRunner.OutputLimit && mixedWarnings.OutputTruncated,

@@ -304,7 +304,9 @@ try{
     }
     $pendingBackup=Join-Path $root '.rollback'
     if((Test-Path -LiteralPath $pendingBackup) -and -not $ReplaceUnaccepted){throw 'UNACCEPTED_PREVIOUS_INSTALLATION'}
-    if(-not $m.Contains('store_schema') -or $m.store_schema -ne 5){throw 'PACKAGE_STORE_SCHEMA_REQUIRED'}
+    # A verified historical v4 package is needed for the isolated upgrade
+    # fixture; the offline database reader still forbids v5 -> v4 downgrade.
+    if(-not $m.Contains('store_schema') -or $m.store_schema -notin @(4,5)){throw 'PACKAGE_STORE_SCHEMA_REQUIRED'}
     Assert-StoreCompatible (Join-Path $incoming 'native\WindowsAdminMCP.exe') ([int]$m.store_schema)
     # Forward repair of a failed trial must not require false acceptance or a
     # schema downgrade. Retain its older file backup; never touch the database.

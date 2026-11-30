@@ -479,8 +479,9 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
                     if(startOut>execution.Stdout.Length || startErr>execution.Stderr.Length)
                         return Reply(StatusCode.INVALID_ARGUMENT,job);
                     int size=request.OutputPageChars??PowerShellRunner.OutputPageChars;
-                    string stdout=execution.Stdout.Substring(startOut,Math.Min(size,execution.Stdout.Length-startOut));
-                    string stderr=execution.Stderr.Substring(startErr,Math.Min(size,execution.Stderr.Length-startErr));
+                    if(!TryOutputPage(execution.Stdout,startOut,size,out string stdout) ||
+                        !TryOutputPage(execution.Stderr,startErr,size,out string stderr))
+                        return Reply(StatusCode.INVALID_ARGUMENT,job);
                     execution=execution with {Stdout=stdout,Stderr=stderr,
                         StdoutTotalChars=execution.Stdout.Length,StderrTotalChars=execution.Stderr.Length,
                         StdoutNextOffset=startOut+stdout.Length<execution.Stdout.Length?startOut+stdout.Length:null,
@@ -566,6 +567,20 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
             if(step.RebootAfter && (i==steps.Length-1 || !steps[i+1].VerifyAfterReboot))return false;
             if(step.VerifyAfterReboot && (i==0 || !steps[i-1].RebootAfter || step.PauseAfter || step.RebootAfter))return false;
         }
+        return true;
+    }
+
+    // MCP JSON pages must never split a UTF-16 surrogate pair. Character
+    // offsets are stable and pages can be concatenated byte-for-byte (UTF-8).
+    internal static bool TryOutputPage(string source,int offset,int size,out string page)
+    {
+        page="";
+        if(offset<0 || offset>source.Length || size<1 || size>PowerShellRunner.OutputPageChars ||
+            offset>0 && offset<source.Length && char.IsLowSurrogate(source[offset]))return false;
+        int count=Math.Min(size,source.Length-offset);
+        if(count>0 && offset+count<source.Length && char.IsHighSurrogate(source[offset+count-1]))count--;
+        if(count==0 && offset<source.Length)return false; // size=1 at a surrogate pair
+        page=source.Substring(offset,count);
         return true;
     }
 
