@@ -174,7 +174,7 @@ internal static class SystemExtraQueries
         string[] values=key.GetValueNames().Order(StringComparer.OrdinalIgnoreCase).ToArray();
         int total=checked(subkeys.Length+values.Length);
         var entries=new List<SystemRegistryEntry>(pageSize);
-        int stop=Math.Min(total,offset+pageSize);
+        var (stop,next)=PageBoundary(total,offset,pageSize);
         for(int i=offset;i<stop;i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -198,9 +198,15 @@ internal static class SystemExtraQueries
             catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException)
             {entries.Add(new(name,"VALUE",DetailsUnavailable:true));}
         }
-        int? next=stop<total?stop:null;
         return new(SystemQueryCode.COMPLETED,kind,at,RegistryEntries:[..entries],
             NextOffset:next,ElapsedMs:watch.ElapsedMilliseconds);
+    }
+
+    // Used by both live Windows enumerators and isolated large-page fixtures.
+    internal static (int End,int? NextOffset) PageBoundary(int count,int offset,int pageSize)
+    {
+        int end=Math.Min(count,checked(offset+pageSize));
+        return (end,end<count?end:null);
     }
 
     private static SystemRegistryEntry DescribeValue(string name,RegistryValueKind kind,object? value)
@@ -250,7 +256,8 @@ internal static class SystemExtraQueries
             dynamic tasks=collection!;
             int count=(int)tasks.Count;
             var rows=new List<SystemScheduledTaskInfo>(pageSize);
-            for(int i=offset;i<Math.Min(count,offset+pageSize);i++)
+            var (end,nextOffset)=PageBoundary(count,offset,pageSize);
+            for(int i=offset;i<end;i++)
             {
                 ct.ThrowIfCancellationRequested();
                 object? item=null;
@@ -271,7 +278,6 @@ internal static class SystemExtraQueries
                 }
                 finally {ReleaseCom(item);}
             }
-            int? nextOffset=offset+rows.Count<count?offset+rows.Count:null;
             return new(SystemQueryCode.COMPLETED,kind,at,ScheduledTasks:[..rows],
                 NextOffset:nextOffset,ElapsedMs:watch.ElapsedMilliseconds);
         }

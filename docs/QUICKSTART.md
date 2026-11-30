@@ -79,6 +79,65 @@ are explicitly marked rather than silently turned into zero. For privileged
 modifications or other diagnostics, `powershell_exec` continues to support
 USER and explicit SYSTEM execution.
 
+## Pages, complete output and long jobs
+
+Call `windows.system_query` with this first page:
+
+```json
+{"kind":"EVENT_LOG","event_log":"SYSTEM","page_size":50}
+```
+
+For the next page, copy the returned `next_cursor` into `cursor`, keeping the
+same log and filters. Repeat until `next_cursor` is null. Do not turn a cursor
+into a numeric offset: the bookmark remains stable when new events arrive.
+
+```json
+{"kind":"EVENT_LOG","event_log":"SYSTEM","page_size":50,"offset":0,"cursor":"<next_cursor from the preceding page>"}
+```
+
+For full job output, call `powershell_job` with `action=logs` and the `job_id`
+returned by `submit` or `status`. `step_index` starts at **1**. The first page
+uses zero-based *UTF-16 character* offsets, independently for stdout/stderr:
+
+```json
+{"action":"logs","job_id":"<job_id>","step_index":1,"stdout_offset":0,"stderr_offset":0,"output_page_chars":16000}
+```
+
+Use the response's `stdout_next_offset` and `stderr_next_offset` for the next
+call; when either becomes null, leave that stream at its total length. Stop
+when both are null. A further `logs` call reads the same stored bytes and
+**never executes the step again**. `output_truncated=true` means the original
+capture exceeded 1,048,576 characters per stream, not that a page remains.
+
+For commands or plans larger than the old limits, submit a durable plan instead
+of repeatedly issuing a synchronous command. This valid two-step example uses
+an execution deadline over one hour; up to 32 steps and 200,000 total command
+characters are supported (64,000 per step). Retain the returned `job_id` and
+reuse the **same** `operation_key` if an acknowledgement is lost:
+
+```json
+{"action":"submit","operation_key":"quickstart-plan-example-v1","execution_context":"USER","steps":[{"command":"Write-Output 'first'","timeout_seconds":3601},{"command":"Write-Output 'second'","timeout_seconds":3601}]}
+```
+
+The synchronous `powershell_exec` client wait and the durable step execution
+deadline are separate. `status` and `logs` read the result without replaying
+any effect.
+
+On **first installation only**, choose the intended official tunnel network
+mode using the installed native operator. This is configuration, not a
+diagnostic toggle; do not change a running INTERNET profile just to test it:
+
+```powershell
+$admin = Join-Path $env:ProgramFiles 'WindowsAdminMCP\native\WindowsAdminMCP.ps1'
+& $admin -Action configure -TunnelId 'tunnel_<32-lowercase-hex>' -NetworkMode STANDARD
+```
+
+Use `-NetworkMode INTERNET` instead when the profile is deliberately routed
+through the existing `internet-tun`. Legacy profiles retain INTERNET if no
+mode was stored. The runtime key is entered only into the protected local
+prompt; see [first installation](FIRST_INSTALL_WINDOWS.md) for `Prepare` and
+startup. Neither mode is proof of external tunnel connectivity by itself.
+
 ## Small file: one call
 
 Call `windows.file_write` with:
