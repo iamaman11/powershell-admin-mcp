@@ -33,6 +33,11 @@ public enum ChromeConnectionFailureReason
     CONSENT_TIMEOUT, HANDSHAKE_FAILED
 }
 
+// Current Win32 state of the selected USER_BROWSER window. Unlike a previous
+// connection failure this is freshly observed by each STATUS call.
+[JsonConverter(typeof(JsonStringEnumConverter<ChromeConsentWindowState>))]
+public enum ChromeConsentWindowState { UNAVAILABLE, HIDDEN, MINIMIZED, BACKGROUND, READY }
+
 [JsonConverter(typeof(JsonStringEnumConverter<ChromeConnectionNextAction>))]
 public enum ChromeConnectionNextAction
 {
@@ -69,6 +74,10 @@ public sealed record ChromeConnectionResult(
         ChromeConnectionFailureReason? FailureReason = null,
     [property: JsonPropertyName("last_loss_reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         ChromeConnectionFailureReason? LastLossReason = null,
+    [property: JsonPropertyName("last_failure_reason"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        ChromeConnectionFailureReason? LastFailureReason = null,
+    [property: JsonPropertyName("consent_window_state"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        ChromeConsentWindowState? ConsentWindowState = null,
     [property: JsonPropertyName("broker_owner_pid"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         int? BrokerOwnerPid = null,
     [property: JsonPropertyName("session_generation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -1571,6 +1571,67 @@ Check(WindowChromeCdp.ConsentForegroundFailure(activationRequested: true) ==
     noActivationWire.Contains("\"failure_reason\":\"ACTIVATION_NOT_REQUESTED\"", StringComparison.Ordinal) &&
     noActivationFailure.NextAction == ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT,
     "chrome.consent_distinguishes_no_activation_request_from_os_foreground_denial");
+var freshBackgroundStatus = new ChromeConnectionResult(ChromeConnectionCode.OK,
+    ChromeConnectionState.NOT_REQUESTED, ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT,
+    FailureReason: WindowChromeCdp.StatusFailureReason(ChromeConnectionState.NOT_REQUESTED,
+        ChromeConsentWindowState.BACKGROUND, null),
+    LastFailureReason: ChromeConnectionFailureReason.WINDOW_MINIMIZED,
+    ConsentWindowState: ChromeConsentWindowState.BACKGROUND);
+string freshBackgroundWire = System.Text.Json.JsonSerializer.Serialize(freshBackgroundStatus, PipeWire.Json);
+var freshBackgroundRoundTrip = System.Text.Json.JsonSerializer.Deserialize<ChromeConnectionResult>(
+    freshBackgroundWire, PipeWire.Json);
+Check(WindowChromeCdp.ConsentWindowStateFor(false, false, false, false) ==
+        ChromeConsentWindowState.UNAVAILABLE &&
+    WindowChromeCdp.ConsentWindowStateFor(true, false, false, false) ==
+        ChromeConsentWindowState.HIDDEN &&
+    WindowChromeCdp.ConsentWindowStateFor(true, true, true, false) ==
+        ChromeConsentWindowState.MINIMIZED &&
+    WindowChromeCdp.ConsentWindowStateFor(true, true, false, false) ==
+        ChromeConsentWindowState.BACKGROUND &&
+    WindowChromeCdp.ConsentWindowStateFor(true, true, false, true) ==
+        ChromeConsentWindowState.READY &&
+    WindowChromeCdp.CurrentConsentBlocker(ChromeConsentWindowState.MINIMIZED) ==
+        ChromeConnectionFailureReason.WINDOW_MINIMIZED &&
+    WindowChromeCdp.CurrentConsentBlocker(ChromeConsentWindowState.HIDDEN) ==
+        ChromeConnectionFailureReason.WINDOW_HIDDEN &&
+    WindowChromeCdp.CurrentConsentBlocker(ChromeConsentWindowState.BACKGROUND) ==
+        ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED &&
+    WindowChromeCdp.CurrentConsentBlocker(ChromeConsentWindowState.READY) is null &&
+    WindowChromeCdp.CurrentConsentBlocker(ChromeConsentWindowState.UNAVAILABLE) is null &&
+    freshBackgroundStatus.FailureReason == ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED &&
+    freshBackgroundStatus.LastFailureReason == ChromeConnectionFailureReason.WINDOW_MINIMIZED &&
+    freshBackgroundRoundTrip?.ConsentWindowState == ChromeConsentWindowState.BACKGROUND &&
+    freshBackgroundRoundTrip.LastFailureReason == ChromeConnectionFailureReason.WINDOW_MINIMIZED &&
+    freshBackgroundWire.Contains("\"consent_window_state\":\"BACKGROUND\"", StringComparison.Ordinal) &&
+    freshBackgroundWire.Contains("\"last_failure_reason\":\"WINDOW_MINIMIZED\"", StringComparison.Ordinal) &&
+    !freshBackgroundWire.Contains("\"failure_reason\":\"WINDOW_MINIMIZED\"", StringComparison.Ordinal),
+    "chrome.status_reports_fresh_window_blocker_separately_from_previous_failure");
+Check(WindowChromeCdp.StatusFailureReason(ChromeConnectionState.NOT_REQUESTED,
+        ChromeConsentWindowState.READY, null) is null &&
+    WindowChromeCdp.StatusFailureReason(ChromeConnectionState.NOT_REQUESTED,
+        ChromeConsentWindowState.BACKGROUND, null) ==
+        ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED &&
+    WindowChromeCdp.StatusFailureReason(ChromeConnectionState.CONNECTION_LOST,
+        ChromeConsentWindowState.BACKGROUND, ChromeConnectionFailureReason.SOCKET_CLOSED) ==
+        ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED &&
+    WindowChromeCdp.StatusFailureReason(ChromeConnectionState.CONNECTION_LOST,
+        ChromeConsentWindowState.READY, ChromeConnectionFailureReason.SOCKET_CLOSED) ==
+        ChromeConnectionFailureReason.SOCKET_CLOSED &&
+    WindowChromeCdp.StatusFailureReason(ChromeConnectionState.CONNECTED,
+        ChromeConsentWindowState.MINIMIZED, ChromeConnectionFailureReason.SOCKET_CLOSED) is null &&
+    WindowChromeCdp.StatusFailureReason(ChromeConnectionState.CONNECTION_LOST,
+        null, ChromeConnectionFailureReason.BROKER_EXITED) ==
+        ChromeConnectionFailureReason.BROKER_EXITED,
+    "chrome.status_distinguishes_current_consent_blocker_from_transport_loss");
+var duplicateWindows = ChromeProfileCatalog.OpenMatches([
+    new("synthetic-window-1", "Profile 5", "ExampleProfile", null,
+        ChromeProfileEmailSource.NOT_AVAILABLE, 123, 1),
+    new("synthetic-window-2", "Profile 5", "ExampleProfile", null,
+        ChromeProfileEmailSource.NOT_AVAILABLE, 123, 1)
+], "Profile 5");
+Check(duplicateWindows.Length == 2 &&
+    duplicateWindows[0].WindowId != duplicateWindows[1].WindowId,
+    "chrome.duplicate_windows_remain_ambiguous_without_exact_window_id");
 var connectReply = new ChromeConnectionResult(ChromeConnectionCode.OK,
     ChromeConnectionState.CONSENT_PENDING, ChromeConnectionNextAction.ALLOW_CHROME_PROMPT);
 Check(new ChromeBrokerRequest(Connection: connectRequest).Valid &&

@@ -322,6 +322,16 @@ an attempted but unsuccessful activation. Windows may refuse foreground rights
 even to an elevated process. After user consent, inspect
 `scope=TABS` and `scope=TAB`; ordinary CDP actions remain background-only.
 The application never silently approves Chrome permissions.
+`STATUS` reads `consent_window_state=READY|BACKGROUND|MINIMIZED|HIDDEN|UNAVAILABLE`
+for the exact existing USER_BROWSER window on every call without activating it.
+For example, `BACKGROUND` means visible and not minimized, but another window
+is foreground; it does not mean Chrome or Windows rejected a focus request.
+`failure_reason` describes the current blocker or connection failure;
+`last_failure_reason` keeps the previous unsuccessful handshake/consent attempt,
+and `last_loss_reason` identifies a known transport/broker loss. The latter two
+may be absent after a fresh broker or service process; no consent is persisted.
+If the same profile has multiple windows, choose its fresh exact `window_id`
+from `LIST`: an ambiguous profile alone cannot identify the intended tab.
 An already authorized `MANAGED_BROWSER` connection may be restored on `STATUS`
 only for the exact same managed profile and CDP endpoint. `USER_BROWSER`
 continues to require Chrome's native consent after its socket is lost.
