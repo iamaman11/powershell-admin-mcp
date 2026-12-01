@@ -210,12 +210,15 @@ internal static class WindowChromeBroker
                 var state = WindowChromeCdp.MissingConnectionState(lost);
                 ChromeConnectionFailureReason? reason = lost
                     ? ChromeConnectionFailureReason.BROKER_EXITED : null;
-                bool consentWindowReady = request.Connection.Mode != ChromeConnectionMode.USER_BROWSER ||
-                    WindowChromeCdp.NativeConsentWindowReady(request.WindowId);
+                ChromeConsentWindowState? consentWindowState = request.Connection.Mode ==
+                    ChromeConnectionMode.USER_BROWSER
+                        ? WindowChromeCdp.NativeConsentWindowState(request.WindowId) : null;
                 return new(Connection: new(ChromeConnectionCode.OK, state,
                     WindowChromeCdp.RecoveryNextAction(state, reason,
-                        request.Connection.Mode, consentWindowReady),
-                    FailureReason: reason, LastLossReason: reason));
+                        request.Connection.Mode,
+                        consentWindowState is null or ChromeConsentWindowState.READY),
+                    FailureReason: WindowChromeCdp.StatusFailureReason(state, consentWindowState, reason),
+                    LastLossReason: reason, ConsentWindowState: consentWindowState));
             }
             if (_worker is null || _worker.HasExited || _binding != binding)
             {

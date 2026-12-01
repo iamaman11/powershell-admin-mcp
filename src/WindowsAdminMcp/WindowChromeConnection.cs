@@ -76,9 +76,42 @@ internal static partial class WindowChromeCdp
             ? ChromeConnectionNextAction.SHOW_CHROME_FOR_CONSENT
             : ConnectionNextAction(state, reason);
 
+    // Keep a current foreground/visibility observation distinct from the
+    // failure that was recorded during an earlier REQUEST. A STATUS must not
+    // report WINDOW_MINIMIZED just because the previous attempt saw it.
+    internal static ChromeConsentWindowState ConsentWindowStateFor(bool available,
+        bool visible, bool minimized, bool foreground) =>
+        !available ? ChromeConsentWindowState.UNAVAILABLE :
+        !visible ? ChromeConsentWindowState.HIDDEN :
+        minimized ? ChromeConsentWindowState.MINIMIZED :
+        !foreground ? ChromeConsentWindowState.BACKGROUND : ChromeConsentWindowState.READY;
+
+    private static ChromeConsentWindowState ObserveConsentWindow(IntPtr hwnd) =>
+        ConsentWindowStateFor(hwnd != IntPtr.Zero, hwnd != IntPtr.Zero && IsWindowVisible(hwnd),
+            hwnd != IntPtr.Zero && IsIconic(hwnd), hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd);
+
     private static bool ConsentWindowReady(IntPtr hwnd) =>
-        hwnd != IntPtr.Zero && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
-        GetForegroundWindow() == hwnd;
+        ObserveConsentWindow(hwnd) == ChromeConsentWindowState.READY;
+
+    internal static ChromeConnectionFailureReason? CurrentConsentBlocker(
+        ChromeConsentWindowState? windowState) => windowState switch
+        {
+            ChromeConsentWindowState.HIDDEN => ChromeConnectionFailureReason.WINDOW_HIDDEN,
+            ChromeConsentWindowState.MINIMIZED => ChromeConnectionFailureReason.WINDOW_MINIMIZED,
+            ChromeConsentWindowState.BACKGROUND => ChromeConnectionFailureReason.ACTIVATION_NOT_REQUESTED,
+            _ => null
+        };
+
+    internal static ChromeConnectionFailureReason? StatusFailureReason(
+        ChromeConnectionState state, ChromeConsentWindowState? windowState,
+        ChromeConnectionFailureReason? lastLossReason) => state switch
+        {
+            ChromeConnectionState.CONNECTED or ChromeConnectionState.DISCONNECTED => null,
+            ChromeConnectionState.NOT_REQUESTED or ChromeConnectionState.CONNECTION_LOST =>
+                CurrentConsentBlocker(windowState) ??
+                (state == ChromeConnectionState.CONNECTION_LOST ? lastLossReason : null),
+            _ => null
+        };
 
     // No foreground request is fundamentally different from an attempted
     // SetForegroundWindow rejected by Windows. Never imply an OS denial when
@@ -89,11 +122,11 @@ internal static partial class WindowChromeCdp
 
     // The parent broker must answer STATUS even before a CDP child exists.
     // A full HWND/PID/start/session resolution is required for its consent hint.
-    internal static bool NativeConsentWindowReady(string windowId)
+    internal static ChromeConsentWindowState NativeConsentWindowState(string windowId)
     {
         using var self = Process.GetCurrentProcess();
         return WindowCatalog.ResolveId(windowId, self.SessionId, out var hwnd) ==
-            WindowResolveCode.OK && ConsentWindowReady(hwnd);
+            WindowResolveCode.OK ? ObserveConsentWindow(hwnd) : ChromeConsentWindowState.UNAVAILABLE;
     }
 
     internal static bool CdpTransportFailure(Exception e) => e is
@@ -332,14 +365,14 @@ internal static partial class WindowChromeCdp
                 if (_hadConnection && _lastLossReason is null)
                     _lastLossReason = ChromeConnectionFailureReason.SOCKET_CLOSED;
                 var missing = MissingConnectionState(_hadConnection);
-                bool consentWindowReady = request.Mode != ChromeConnectionMode.USER_BROWSER ||
-                    WindowCatalog.ResolveId(request.WindowId, self.SessionId, out var window) ==
-                    WindowResolveCode.OK && ConsentWindowReady(window);
+                ChromeConsentWindowState? consentWindowState = request.Mode ==
+                    ChromeConnectionMode.USER_BROWSER ? NativeConsentWindowState(request.WindowId) : null;
                 return new(ChromeConnectionCode.OK, missing,
-                    RecoveryNextAction(missing, _lastFailure, request.Mode, consentWindowReady), profile,
-                    FailureReason: _lastFailure ?? (_hadConnection
-                        ? ChromeConnectionFailureReason.SOCKET_CLOSED : null),
-                    LastLossReason: _lastLossReason);
+                    RecoveryNextAction(missing, _lastLossReason, request.Mode,
+                        consentWindowState is null or ChromeConsentWindowState.READY), profile,
+                    FailureReason: StatusFailureReason(missing, consentWindowState, _lastLossReason),
+                    LastLossReason: _lastLossReason, LastFailureReason: _lastFailure,
+                    ConsentWindowState: consentWindowState);
             }
         }
         if (!TryEndpoint(out var endpoint, out string failure))
@@ -363,13 +396,16 @@ internal static partial class WindowChromeCdp
             activateWindowForConsent: request.ActivateWindowForConsent);
         var reportedState = request.Mode == ChromeConnectionMode.MANAGED_BROWSER &&
             state == ChromeConnectionState.CONSENT_PENDING ? ChromeConnectionState.CONNECTING : state;
+        ChromeConsentWindowState? observedWindow = request.Mode ==
+            ChromeConnectionMode.USER_BROWSER ? ObserveConsentWindow(hwnd) : null;
         var next = request.Mode == ChromeConnectionMode.MANAGED_BROWSER &&
             reportedState == ChromeConnectionState.CONNECTING
                 ? ChromeConnectionNextAction.WAIT_FOR_CONNECTION
                 : ConnectionNextAction(reportedState, _lastFailure);
         return new(ChromeConnectionCode.OK, reportedState, next, profile,
             FailureReason: reportedState == ChromeConnectionState.CONNECTED ? null : _lastFailure,
-            LastLossReason: _lastLossReason,
+            LastLossReason: _lastLossReason, LastFailureReason: _lastFailure,
+            ConsentWindowState: observedWindow,
             SessionGeneration: reportedState == ChromeConnectionState.CONNECTED ? _sessionGeneration : null,
             Mode: request.Mode, ManagedProfileId: request.ManagedProfileId);
     }
