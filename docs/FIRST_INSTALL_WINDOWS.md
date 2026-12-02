@@ -9,7 +9,7 @@ touch Docker, Windows routing, Chrome, or the INTERNET application.
 
 ## Fast path: verified permanent distribution + one Deploy command
 
-Select a successful exact-main run and its commit as above. The release
+Select a successful exact-main run and its commit using section 1. The release
 publication job reuses the already tested distribution (no second build) and
 creates a commit-addressed prerelease tag `windows-<commit>` (never a
 floating latest or a clobbered asset). The archive is named
@@ -31,11 +31,13 @@ both distributions. A release does not rely on the Actions artifact's expiry;
 the updater still requires a successful main-push run with its Actions artifact.
 The publisher never overwrites an asset. GitHub-level immutability additionally
 depends on the repository's immutable-releases setting; do not assume it.
+Check the release's `immutable` field via the GitHub Release API.
 
 For the convenient online deployment, install machine-wide PowerShell 7
 and GitHub CLI, then authenticate GitHub CLI for github.com in the intended
 elevated USER account (use normal persistent gh authentication, not a transient
-environment token). Retrieve the actual tunnel ID and runtime key from your
+environment token). The preflight also checks the GitHub Actions read endpoint.
+Retrieve the actual tunnel ID and runtime key from your
 existing secret storage, e.g. C:\vault. Do **not** copy a previous Windows
 DPAPI file. No vault format or secret path is assumed, and the installer
 does not scan the vault or read its contents. Stop the previous client using
