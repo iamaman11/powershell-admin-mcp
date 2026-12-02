@@ -50,7 +50,8 @@ if($LASTEXITCODE -ne 0 -or $repoName -cne 'iamaman11/powershell-admin-mcp'){thro
 # Require persistent CLI authentication, not an ephemeral token from this shell.
 # The updater performs its own exact-main/CI/digest checks when requested.
 $runCount=& $gh.Source api --hostname github.com 'repos/iamaman11/powershell-admin-mcp/actions/runs?branch=main&event=push&per_page=1' --jq '.total_count' 2>$null
-if($LASTEXITCODE -ne 0 -or $runCount -notmatch '^[1-9][0-9]*{
+if($LASTEXITCODE -ne 0 -or $runCount -notmatch '^[1-9][0-9]*$'){throw 'UPDATE_GITHUB_ACTIONS_UNAVAILABLE'}
+if($Action -eq 'Preflight'){
     [pscustomobject]@{status='PREFLIGHT_READY';commit=$ExpectedCommit;network_mode=$NetworkMode;
         package_verified=$true;github_cli_authenticated=$true;github_actions_readable=$true;vault_present=(Test-Path -LiteralPath 'C:\vault' -PathType Container);
         credential_source='LOCAL_PROTECTED_PROMPT';remote_acceptance_required=$true;mutated=$false}|ConvertTo-Json -Compress
@@ -79,35 +80,4 @@ try{
     # Never silently replay installation or accept a partially completed step.
     # The original operator's readback/maintenance procedures remain canonical.
     throw "DEPLOY_STOPPED stage=$stage; inspect installed manifest, service and task before any further action. Error type: $($_.Exception.GetType().Name)"
-}
-){throw 'UPDATE_GITHUB_ACTIONS_UNAVAILABLE'}
-if($Action -eq 'Preflight'){
-    [pscustomobject]@{status='PREFLIGHT_READY';commit=$ExpectedCommit;network_mode=$NetworkMode;
-        package_verified=$true;github_cli_authenticated=$true;vault_present=(Test-Path -LiteralPath 'C:\vault' -PathType Container);
-        credential_source='LOCAL_PROTECTED_PROMPT';remote_acceptance_required=$true;mutated=$false}|ConvertTo-Json -Compress
-    return
-}
-if([Console]::IsInputRedirected){throw 'LOCAL_INTERACTIVE_CONSOLE_REQUIRED'}
-$stage='install'
-try{
-    $installed=& $installer -Action Install -PackagePath $PackagePath -ExpectedSha256 $ExpectedSha256 -ExpectedCommit $ExpectedCommit|ConvertFrom-Json
-    if($installed.status -ne 'INSTALLED_OFFLINE' -or $installed.commit -cne $ExpectedCommit){throw 'DEPLOY_INSTALL_UNCONFIRMED'}
-    $admin=Join-Path $root 'native\WindowsAdminMCP.ps1'
-    $stage='configure'
-    # Existing operator owns the prompt, ACLs and machine-local DPAPI. No key
-    # argument, plaintext export, vault parser or extra secret store.
-    & $admin -Action configure -TunnelId $TunnelId -NetworkMode $NetworkMode
-    $stage='prepare'
-    $prepared=& $installer -Action Prepare -ExpectedCommit $ExpectedCommit|ConvertFrom-Json
-    if($prepared.status -ne 'TRIAL_PREPARED' -or $prepared.commit -cne $ExpectedCommit -or -not $prepared.logon_enabled){throw 'DEPLOY_PREPARE_UNCONFIRMED'}
-    $stage='start'
-    $started=& $admin -Action start|ConvertFrom-Json
-    if(-not $started.startup_ready -or $started.service -ne 'Running'){throw 'DEPLOY_START_UNCONFIRMED'}
-    [pscustomobject]@{status='TRIAL_STARTED';commit=$ExpectedCommit;network_mode=$NetworkMode;
-        startup_ready=$true;service=$started.service;remote_acceptance_required=$true;
-        next_action='VERIFY_EXTERNAL_MCP_THEN_ACCEPT'}|ConvertTo-Json -Compress
-}catch{
-    # Never silently replay installation or accept a partially completed step.
-    # The original operator's readback/maintenance procedures remain canonical.
-    throw "DEPLOY_STOPPED stage=$stage; inspect installed manifest, service and task before any further action. $($_.Exception.Message)"
 }
