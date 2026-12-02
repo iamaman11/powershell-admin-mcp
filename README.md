@@ -26,7 +26,7 @@ purpose job-deletion API. See `docs/ARCHITECTURE.md` and Issue #56.
 
 `powershell_exec` and `powershell_job submit` default to USER for non-SYSTEM clients; explicitly set execution_context=SYSTEM for service operations. USER uses the existing administrator profile, HKCU, environment and user network/application permissions. Unavailable matching runner returns USER_CONTEXT_UNAVAILABLE; never silently switch to SYSTEM. A persisted USER job stays bound to its original logon/sid/session; after logoff a different logon cannot claim/resume it. Old queued USER work can be cancelled; interrupted work needs reconciliation. Reboot checkpoints require explicit SYSTEM. Local admins are trusted administrators, not a security sandbox; physical multi-user fairness and session transitions still require acceptance.
 
-INTERNET owns networking. Tunnel startup intentionally requires the current supported INTERNET deployment: adapter internet-tun Up and exactly one running C:\internet\sing-box.exe. The app reads these prerequisites and does not change routes or start INTERNET. RDP, locked or non-console desktops do not capture the physical desktop; typed failure explains the check. WSL, Docker, browser and mapped drive support depends on the actual caller's profile and privileges; the CLI's presence is not proof that a daemon or distribution is running.
+INTERNET owns its own networking. Only the explicit INTERNET profile requires adapter internet-tun Up and exactly one running C:\internet\sing-box.exe. STANDARD uses normal Windows connectivity; external availability still requires physical acceptance. The app reads these prerequisites and does not change routes or start INTERNET. RDP, locked or non-console desktops do not capture the physical desktop; typed failure explains the check. WSL, Docker, browser and mapped drive support depends on the actual caller's profile and privileges; the CLI's presence is not proof that a daemon or distribution is running.
 
 ## One operator entry point
 
@@ -62,7 +62,7 @@ Replace the example tunnel ID with the **actual newly created, distinct OpenAI T
 ## Install, update, trial and rollback
 
 **New Windows computer:** follow the [canonical first-install guide](docs/FIRST_INSTALL_WINDOWS.md).
-Use the successful exact-`main` Windows CI artifact; verify its GitHub outer
+Use the successful exact-`main` Windows CI artifact or its commit-pinned GitHub Release; verify the corresponding independent outer
 SHA-256, inner package receipt and **required exact expected commit** before
 the first offline service registration. The artifact now includes the same
 `Install-WindowsAdminMCP.ps1` entry point used in the repository. Installation

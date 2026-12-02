@@ -6,6 +6,64 @@ implementation tested by Windows CI. It does **not** introduce a second
 installer, compile source on the destination, install another MCP service, or
 touch Docker, Windows routing, Chrome, or the INTERNET application.
 
+
+## Fast path: verified permanent distribution + one Deploy command
+
+Select a successful exact-main run and its commit using section 1. The release
+publication job reuses the already tested distribution (no second build) and
+creates a commit-addressed prerelease tag `windows-<commit>` (never a
+floating latest or a clobbered asset). The archive is named
+`WindowsAdminMCP-offline-package.zip`. Obtain the archive SHA-256 independently
+from the GitHub Release asset API; the Actions artifact digest and the release
+ZIP digest are **different**. For a release, verify the release tag resolves
+to the exact SHA and read the original successful run ID from the release
+notes/receipt. Example on the authenticated download computer:
+
+```powershell
+$commit = '<40-character-main-commit>'
+gh api "repos/iamaman11/powershell-admin-mcp/git/ref/tags/windows-$commit" --jq '.object.sha'
+gh api "repos/iamaman11/powershell-admin-mcp/releases/tags/windows-$commit" --jq '.assets[] | select(.name == "WindowsAdminMCP-offline-package.zip") | .digest'
+```
+
+Use the verified digest in the outer verification in section 2, **before**
+executing any extracted script. The same receipt/commit/run checks apply to
+both distributions. A release does not rely on the Actions artifact's expiry;
+the updater still requires a successful main-push run with its Actions artifact.
+The publisher never overwrites an asset. GitHub-level immutability additionally
+depends on the repository's immutable-releases setting; do not assume it.
+Check the release's `immutable` field via the GitHub Release API.
+
+For the convenient online deployment, install machine-wide PowerShell 7
+and GitHub CLI, then authenticate GitHub CLI for github.com in the intended
+elevated USER account (use normal persistent gh authentication, not a transient
+environment token). The preflight also checks the GitHub Actions read endpoint.
+Retrieve the actual tunnel ID and runtime key from your
+existing secret storage, e.g. C:\vault. Do **not** copy a previous Windows
+DPAPI file. No vault format or secret path is assumed, and the installer
+does not scan the vault or read its contents. Stop the previous client using
+the same tunnel ID before connecting the new PC.
+
+After section 2 verifies the outer bundle and receipt, run in that console:
+
+```powershell
+& $installer -Action Preflight -PackagePath $package -ExpectedSha256 $receipt.sha256 -ExpectedCommit $commit -TunnelId '<actual tunnel ID>' -NetworkMode INTERNET
+& $installer -Action Deploy -PackagePath $package -ExpectedSha256 $receipt.sha256 -ExpectedCommit $commit -TunnelId '<actual tunnel ID>' -NetworkMode INTERNET
+```
+
+Preflight is optional and read-only; Deploy repeats the same checks, runs
+the existing Verify → Install → configure → Prepare → start path and prompts
+for the runtime key using the existing secure local prompt. Use STANDARD
+explicitly instead of INTERNET when ordinary Windows connectivity supports
+the OpenAI Tunnel. Deploy never configures the independent INTERNET app.
+TRIAL_STARTED confirms service/startup registration, not external tunnel
+readiness. Use the existing status/doctor/check-client and external client
+checks in section 5, then Accept separately. If Deploy stops after Install,
+do not run it again: read the manifest, service/task and resume only the
+confirmed unfinished canonical step (sections 3–5). No automatic replay.
+The manual offline path below remains available without GitHub CLI on
+the target; configure persistent gh authentication before using the updater.
+
+
 ## 1. Prerequisites and identity
 
 - Windows x64, PowerShell **7** installed at
@@ -20,7 +78,7 @@ touch Docker, Windows routing, Chrome, or the INTERNET application.
   Record its exact 40-character `head_sha` (`$commit`) and run ID (`$runId`).
   A green pull-request run, tag, or local checkout alone is not sufficient.
 - Download that run's `WindowsAdminMCP-offline-package` artifact through
-  GitHub Actions. The outer GitHub artifact ZIP has an independent
+  GitHub Actions, or use the commit-pinned GitHub Release described below. The outer GitHub artifact ZIP has an independent
   `digest: sha256:<64-hex>` in the Actions artifact API. Obtain this digest
   from the same run, independently of the downloaded ZIP, and record its
   64-character value (`$artifactSha`). Downloading can be done on another
@@ -113,8 +171,8 @@ $admin = Join-Path $env:ProgramFiles 'WindowsAdminMCP\native\WindowsAdminMCP.ps1
 & $admin -Action doctor
 ```
 
-`configure` encrypts the key locally with DPAPI in the chosen administrator's
-USER profile. `Prepare` configures the existing **Automatic** SCM start and
+`configure` encrypts the key locally with machine-scope DPAPI (`LocalMachine`)
+under the protected ProgramData configuration directory (SYSTEM and Administrators ACL). `Prepare` configures the existing **Automatic** SCM start and
 the one elevated interactive **logon** tunnel task, including native recovery;
 `start` starts those verified registrations. No Windows restart is required.
 

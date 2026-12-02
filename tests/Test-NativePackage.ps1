@@ -27,6 +27,17 @@ try{& $installer -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit (
 Check ($rejected -and -not(Test-Path -LiteralPath $root)) 'fresh.mismatched_commit_rejected_without_install'
 $verified=& (Join-Path $PSScriptRoot '../Install-WindowsAdminMCP.ps1') -Action Verify -PackagePath $Package -ExpectedSha256 $Sha256 -ExpectedCommit $Commit|ConvertFrom-Json
 Check ($verified.status -eq 'VERIFIED' -and -not(Test-Path -LiteralPath $root)) 'r6.package_verify_no_install'
+$entry=Join-Path $PSScriptRoot '../Install-WindowsAdminMCP.ps1'
+$rejected=$false
+try{& $entry -Action Deploy -PackagePath $Package -ExpectedCommit $Commit|Out-Null}catch{if($_.Exception.Message -eq 'DEPLOY_PACKAGE_PIN_REQUIRED'){$rejected=$true}else{throw}}
+Check ($rejected -and -not(Test-Path -LiteralPath $root)) 'fresh.deploy_requires_pin_before_mutation'
+$rejected=$false
+try{& $entry -Action Deploy -PackagePath $Package -ExpectedCommit $Commit -ExpectedSha256 $Sha256|Out-Null}catch{if($_.Exception.Message -eq 'DEPLOY_TUNNEL_AND_MODE_REQUIRED'){$rejected=$true}else{throw}}
+Check ($rejected -and -not(Test-Path -LiteralPath $root)) 'fresh.deploy_requires_explicit_tunnel_mode'
+$rejected=$false
+try{& $entry -Action Deploy -PackagePath $Package -ExpectedCommit $Commit -ExpectedSha256 $Sha256 -TunnelId ('tunnel_'+('0'*32)) -NetworkMode INTERNET -RemoteAcceptanceConfirmed|Out-Null}catch{if($_.Exception.Message -eq 'DEPLOY_UNEXPECTED_SWITCH'){$rejected=$true}else{throw}}
+Check ($rejected -and -not(Test-Path -LiteralPath $root)) 'fresh.deploy_never_auto_accepts'
+
 $rejected=$false
 try{& $installer -PackagePath $Package -ExpectedSha256 ('0'*64) -ExpectedCommit $Commit|Out-Null}catch{if($_.Exception.Message -eq 'PACKAGE_SHA256_MISMATCH'){$rejected=$true}else{throw}}
 Check $rejected 'r6.wrong_package_digest_rejected'

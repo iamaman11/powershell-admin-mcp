@@ -246,6 +246,15 @@ jobs:
           }
           $distributedHash=(Get-FileHash -LiteralPath (Join-Path $distribution 'WindowsAdminMCP-win-x64.zip') -Algorithm SHA256).Hash.ToLowerInvariant()
           if($distributedHash -cne ([string]$receipt.sha256).ToLowerInvariant()){throw 'DISTRIBUTION_SHA256_MISMATCH'}
+          # Verify the actual packaged entry point, not just the source copy.
+          $distEntry=Join-Path $distribution 'Install-WindowsAdminMCP.ps1'
+          $distPackage=Join-Path $distribution 'WindowsAdminMCP-win-x64.zip'
+          $distVerify=& $distEntry -Action Verify -PackagePath $distPackage -ExpectedSha256 $receipt.sha256 -ExpectedCommit $env:GITHUB_SHA|ConvertFrom-Json
+          if($distVerify.status -ne 'VERIFIED' -or $distVerify.commit -cne $env:GITHUB_SHA){throw 'DISTRIBUTION_VERIFY_FAILED'}
+          $rejected=$false
+          try{& $distEntry -Action Deploy -PackagePath $distPackage -ExpectedCommit $env:GITHUB_SHA|Out-Null}catch{if($_.Exception.Message -eq 'DEPLOY_PACKAGE_PIN_REQUIRED'){$rejected=$true}else{throw}}
+          if(-not $rejected){throw 'DISTRIBUTION_DEPLOY_PIN_GUARD_FAILED'}
+          Write-Host 'DISTRIBUTION_FIRST_INSTALL_ENTRY=PASS'
       - name: Verify experimental SDK wire protocol
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: pwsh
@@ -298,3 +307,67 @@ jobs:
           test -f package/installer/VendorLock.Generated.ps1
           test -f package/docs/FIRST_INSTALL_WINDOWS.md
           echo "RELEASE_ARTIFACT_VERIFIED=$actual"
+  publish:
+    # Only trusted exact-main runs can publish. PR jobs retain read-only permissions.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: publish-windows-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: WindowsAdminMCP-offline-package
+          path: package
+      - name: Publish commit-pinned Windows distribution without rebuilding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="windows-$GITHUB_SHA"
+          asset='WindowsAdminMCP-offline-package.zip'
+          receipt=package/WindowsAdminMCP-update.json
+          [[ "$(jq -er .commit "$receipt")" == "$GITHUB_SHA" ]]
+          [[ "$(jq -er '.run_id | tostring' "$receipt")" == "$GITHUB_RUN_ID" ]]
+          actual=$(sha256sum package/WindowsAdminMCP-win-x64.zip | cut -d ' ' -f 1)
+          expected=$(jq -er .sha256 "$receipt")
+          [[ "$actual" == "${expected,,}" ]]
+          # A rerun never replaces a published asset or moves its tag. Verify the
+          # existing asset against the server's own digest and pinned receipt.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft > existing.json 2>/dev/null; then
+            [[ "$(jq -r .isDraft existing.json)" == false ]]
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
+            mkdir existing
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir existing
+            digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "WindowsAdminMCP-offline-package.zip") | .digest')
+            [[ "$digest" == "sha256:$(sha256sum "existing/$asset" | cut -d ' ' -f 1)" ]]
+            unzip -p "existing/$asset" WindowsAdminMCP-update.json > existing-receipt.json
+            [[ "$(jq -er .commit existing-receipt.json)" == "$GITHUB_SHA" ]]
+            unzip -p "existing/$asset" WindowsAdminMCP-win-x64.zip > existing-package.zip
+            [[ "$(sha256sum existing-package.zip | cut -d ' ' -f 1)" == "$(jq -er .sha256 existing-receipt.json | tr A-F a-f)" ]]
+            old_run=$(jq -er '.run_id | tostring' existing-receipt.json)
+            if [[ "$old_run" != "$GITHUB_RUN_ID" ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run" --jq '{head_branch,head_sha,event,status,conclusion}' > existing-run.json
+              jq -e --arg sha "$GITHUB_SHA" '.head_branch == "main" and .head_sha == $sha and (.event == "push" or .event == "workflow_dispatch") and .status == "completed" and .conclusion == "success"' existing-run.json >/dev/null
+            fi # Same-run retry already passed the required release job.
+            echo 'EXISTING_PINNED_RELEASE_VERIFIED'
+            exit 0
+          fi
+          # gh --target is ignored if the tag already exists; reject a collision
+          # before release creation rather than discovering it after publication.
+          if existing_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null); then
+            [[ "$existing_sha" == "$GITHUB_SHA" ]]
+          fi
+          (cd package && zip -q -r "../$asset" .)
+          unzip -tq "$asset"
+          digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "WindowsAdminMCP $GITHUB_SHA" --notes "Verified Windows CI distribution; commit $GITHUB_SHA; run $GITHUB_RUN_ID; archive $digest. Verify the release asset digest independently before executing the installer."
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "WindowsAdminMCP-offline-package.zip") | .digest')" == "$digest" ]]
+          echo "PINNED_RELEASE_PUBLISHED=$tag $digest"
