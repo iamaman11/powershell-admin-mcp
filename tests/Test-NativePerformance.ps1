@@ -7,8 +7,8 @@ param([Parameter(Mandatory)][string]$Exe,
       [switch]$ExerciseJobs)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($ExerciseJobs -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows')){throw 'JOB_EXERCISE_CI_ONLY'}
-if (-not ('PerformanceReply' -as [type])) {
-    Add-Type -Path (Join-Path $PSScriptRoot 'PerformanceReply.cs') -ReferencedAssemblies System.Text.Json,System.Memory
+if (-not ('PerformanceReader' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'PerformanceReader.cs') -ReferencedAssemblies System.Text.Json,System.Memory,System.Collections,System.Threading,System.Threading.Thread
 }
 $Exe=[IO.Path]::GetFullPath($Exe)
 $clients=[Collections.Generic.List[Diagnostics.Process]]::new()
@@ -27,12 +27,15 @@ $servicePid=[int]$svc.ProcessId
 $serviceProcess=Get-Process -Id $servicePid
 $serviceStart=$serviceProcess.StartTime
 $sequence=0
+$readers=@{}
 function New-Client {
     $si=[Diagnostics.ProcessStartInfo]::new($Exe)
     $si.ArgumentList.Add('stdio');$si.UseShellExecute=$false
     $si.RedirectStandardInput=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
     $p=[Diagnostics.Process]::Start($si)
-    $clients.Add($p);$null=$p.StandardError.ReadToEndAsync()
+    $clients.Add($p)
+    [PerformanceReader]::DrainError($p.StandardError.BaseStream)
+    $readers[$p.Id]=[PerformanceReader]::new($p.StandardOutput)
     return $p
 }
 function Send($p,$id,$name,$arguments){
@@ -46,8 +49,9 @@ function Read-Result($line){
     return $m.result.structuredContent
 }
 function Call($p,$id,$name,$arguments){
+    $task=$readers[$p.Id].Expect($id)
     Send $p $id $name $arguments
-    $reply=[PerformanceReply]::ReadAsync($p.StandardOutput,$id,[Diagnostics.Stopwatch]::GetTimestamp()).GetAwaiter().GetResult()
+    $reply=$task.GetAwaiter().GetResult()
     Read-Result $reply.Line
 }
 function Require-Job($reply,[string]$phase){
@@ -66,9 +70,9 @@ function Confirm-Status($s){
 }
 function Status-Round([int]$id){
     $pending=foreach($p in $clients){
-        $started=[Diagnostics.Stopwatch]::GetTimestamp()
+        $task=$readers[$p.Id].Expect($id)
         Send $p $id 'powershell_status' @{}
-        [PerformanceReply]::ReadAsync($p.StandardOutput,$id,$started)
+        $task
     }
     foreach($task in $pending){
         $reply=$task.GetAwaiter().GetResult()

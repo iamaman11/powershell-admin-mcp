@@ -10,6 +10,13 @@ if(Get-Service $name -ErrorAction SilentlyContinue){throw 'SERVICE_ALREADY_EXIST
 $clients=[Collections.Generic.List[Diagnostics.Process]]::new()
 $meta=@{'io.modelcontextprotocol/protocolVersion'='2026-07-28';'io.modelcontextprotocol/clientCapabilities'=@{};'io.modelcontextprotocol/clientInfo'=@{name='r1-fixture';version='1'}}
 function Assert($ok,[string]$label){if(-not $ok){throw "FAIL $label"};Write-Host "PASS $label"}
+function Close-Clients {
+    foreach($p in $clients){
+        if(-not $p.HasExited){$p.StandardInput.Close();if(-not $p.WaitForExit(3000)){$p.Kill($true);$p.WaitForExit()}}
+        $p.Dispose()
+    }
+    $clients.Clear()
+}
 function Connect {
     $si=[Diagnostics.ProcessStartInfo]::new($Exe)
     $si.ArgumentList.Add('stdio')
@@ -743,6 +750,7 @@ try{
         @($doctor.checks|Where-Object {$_.component -eq 'Chrome' -and $_.status -eq 'NOT_TESTED'}).Count -eq 1 -and
         @($doctor.checks|Where-Object {$_.component -eq 'UpdateAcceptance' -and $_.status -eq 'NOT_TESTED'}).Count -eq 1) 'r6.doctor_v2_does_not_fake_external_chrome_or_update_acceptance'
     if($Performance){
+        Close-Clients
         # PowerShell is case-insensitive: never shadow the $Performance switch.
         $perfResult=& (Join-Path $PSScriptRoot 'Test-NativePerformance.ps1') -Exe $Exe -DurationSeconds 12 -ClientCount 10 -ExerciseJobs|ConvertFrom-Json
         Write-Host ('PERFORMANCE_BASELINE='+($perfResult|ConvertTo-Json -Depth 8 -Compress))
@@ -757,10 +765,7 @@ try{
 
 
 }finally{
-    foreach($p in $clients){
-        if(-not $p.HasExited){$p.StandardInput.Close();if(-not $p.WaitForExit(3000)){$p.Kill($true);$p.WaitForExit()}}
-        $p.Dispose()
-    }
+    Close-Clients
     if(Get-Service $name -ErrorAction SilentlyContinue){Stop-Service $name -ErrorAction SilentlyContinue;sc.exe delete $name|Out-Host}
     if(Test-Path -LiteralPath $data){Remove-Item -LiteralPath $data -Recurse -Force}
 }
