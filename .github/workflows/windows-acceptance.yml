@@ -286,7 +286,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: WindowsAdminMCP-offline-package
           path: package
@@ -321,7 +321,7 @@ jobs:
       group: publish-windows-${{ github.sha }}
       cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: WindowsAdminMCP-offline-package
           path: package
