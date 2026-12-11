@@ -746,10 +746,12 @@ try{
         # PowerShell is case-insensitive: never shadow the $Performance switch.
         $perfResult=& (Join-Path $PSScriptRoot 'Test-NativePerformance.ps1') -Exe $Exe -DurationSeconds 12 -ClientCount 10 -ExerciseJobs|ConvertFrom-Json
         Write-Host ('PERFORMANCE_BASELINE='+($perfResult|ConvertTo-Json -Depth 8 -Compress))
-        Assert ($perfResult.status -eq 'PASS' -and $perfResult.clients -eq 10 -and
+        Assert ($perfResult.clients -eq 10 -and
             $perfResult.status_latency.count -ge 100 -and
-            $perfResult.status_latency.p95_ms -le 500 -and
-            $perfResult.admission_latency.count -eq 12 -and $perfResult.cancel_latency.count -eq 12) 'r7.bounded_performance_fixture'
+            $perfResult.admission_latency.count -eq 12 -and $perfResult.cancel_latency.count -eq 12) 'r7.performance_sample_counts'
+        Assert ($perfResult.status_latency.p95_ms -le 500) "r7.status_p95_ms=$($perfResult.status_latency.p95_ms) limit=500"
+        Assert ($perfResult.cancel_latency.p95_ms -le 500) "r7.cancel_p95_ms=$($perfResult.cancel_latency.p95_ms) limit=500"
+        Assert ($perfResult.status -eq 'PASS') 'r7.bounded_performance_fixture'
     }
 
 
