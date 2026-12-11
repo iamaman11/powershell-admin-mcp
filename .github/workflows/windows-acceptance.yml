@@ -73,7 +73,7 @@ jobs:
             "head=$acceptedHead" >> $env:GITHUB_OUTPUT
             "run=$acceptedRun" >> $env:GITHUB_OUTPUT
           }
-          Write-Host "MAIN_PUSH_FULL_RUNNER=$full"
+          Write-Host "MAIN_PUSH_REUSE_CANDIDATE=$(-not $full)"
       - name: Parse PowerShell sources before expensive tests
         shell: pwsh
         run: |
@@ -102,6 +102,7 @@ jobs:
           Write-Host 'PORTABLE_TEST_IDENTITIES=PASS'
           ./tests/Test-OperatorUpdate.ps1
           ./tests/Test-CiReuse.ps1
+          ./tests/Test-PerformanceReply.ps1
           ./tests/Test-BackupRetention.ps1
           ./installer/Sync-VendorLock.ps1
       - uses: actions/setup-dotnet@v6
@@ -139,13 +140,6 @@ jobs:
             Write-Host ("NUGET_LOCK_GRAPH {0} {1}" -f $project,(Get-FileHash -LiteralPath $lock -Algorithm SHA256).Hash)
           }
           ./tests/Test-NuGetLock.ps1
-      - name: Exercise actual bounded PowerShell runner and typed UI contract
-        if: github.event_name != 'push' || steps.provenance.outputs.full == 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          dotnet run --project tests/RunnerTests/RunnerTests.csproj -c Release --no-restore
-          if ($LASTEXITCODE -ne 0) { throw 'R2_RUNNER_FAILED' }
       - name: Verify unified startup definition without registering a live tunnel
         shell: pwsh
         run: |
@@ -184,6 +178,13 @@ jobs:
             if(Test-Path -LiteralPath $candidate){Remove-Item -LiteralPath $candidate -Recurse -Force}
             'reused=false' >> $env:GITHUB_OUTPUT
           }
+      - name: Exercise actual bounded PowerShell runner and typed UI contract
+        if: steps.reuse.outputs.reused != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet run --project tests/RunnerTests/RunnerTests.csproj -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { throw 'R2_RUNNER_FAILED' }
       - name: Publish native application with source-tree build identity
         if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
@@ -205,14 +206,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $params=@{Exe="${{ runner.temp }}/WindowsAdminMcpCandidate/WindowsAdminMCP.exe"}
-          if($env:GITHUB_EVENT_NAME -eq 'push' -and '${{ steps.provenance.outputs.full }}' -ne 'true'){$params.SmokeOnly=$true}
+          if('${{ steps.reuse.outputs.reused }}' -eq 'true'){$params.SmokeOnly=$true}
           if($env:GITHUB_EVENT_NAME -in @('schedule','workflow_dispatch')){
             $params.LongBoundary=$true
             $params.Performance=$true
           }
           ./tests/Test-NativeStatus.ps1 @params
       - name: Prove lost MCP reply does not replay an effect
-        if: github.event_name != 'push' || steps.provenance.outputs.full == 'true'
+        if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'

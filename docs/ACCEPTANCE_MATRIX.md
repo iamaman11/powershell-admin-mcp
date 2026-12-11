@@ -1,4 +1,12 @@
-# MCP tool acceptance ledger (2026-11-24)
+# MCP tool acceptance ledger
+
+## Release 59e32144 (2026-12-11 review)
+
+The [published Windows package](https://github.com/iamaman11/powershell-admin-mcp/releases/tag/windows-59e32144cff8d95a9b4354ebda59bd473467ff10) returned all 24 names in [PublishedTools.txt](../tests/PublishedTools.txt) with structured output schemas in both supported MCP protocol versions. Local catalog checks passed for the seven additions to the November inventory: `windows.admin_action`, `windows.chrome_cdp`, `windows.chrome_tab`, `windows.file_acl`, `windows.network_probe`, `windows.process_wait_chain`, and `windows.tcp_connections`. External end-to-end operation of these seven tools was not assessed in this review.
+
+The [release run](https://github.com/iamaman11/powershell-admin-mcp/actions/runs/46844492730) passed offline installation and rollback. The [December 6 scheduled run](https://github.com/iamaman11/powershell-admin-mcp/actions/runs/47644403311) recorded status p95 of 7566.656 ms at ten clients against a 500 ms limit. Its collector timed replies in client order. This historical sample includes time spent collecting other clients' replies.
+
+## Historical review (2026-11-24)
 
 This ledger distinguishes a successful *specific test* from acceptance of a whole
 tool. It supplements [#56](https://github.com/iamaman11/powershell-admin-mcp/issues/56)

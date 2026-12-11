@@ -7,6 +7,9 @@ param([Parameter(Mandatory)][string]$Exe,
       [switch]$ExerciseJobs)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($ExerciseJobs -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows')){throw 'JOB_EXERCISE_CI_ONLY'}
+if (-not ('PerformanceReader' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'PerformanceReader.cs') -ReferencedAssemblies System.Text.Json,System.Memory,System.Collections,System.Threading,System.Threading.Thread
+}
 $Exe=[IO.Path]::GetFullPath($Exe)
 $clients=[Collections.Generic.List[Diagnostics.Process]]::new()
 $statusSamples=[Collections.Generic.List[double]]::new()
@@ -24,12 +27,15 @@ $servicePid=[int]$svc.ProcessId
 $serviceProcess=Get-Process -Id $servicePid
 $serviceStart=$serviceProcess.StartTime
 $sequence=0
+$readers=@{}
 function New-Client {
     $si=[Diagnostics.ProcessStartInfo]::new($Exe)
     $si.ArgumentList.Add('stdio');$si.UseShellExecute=$false
     $si.RedirectStandardInput=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
     $p=[Diagnostics.Process]::Start($si)
-    $clients.Add($p);$null=$p.StandardError.ReadToEndAsync()
+    $clients.Add($p)
+    [PerformanceReader]::DrainError($p.StandardError.BaseStream)
+    $readers[$p.Id]=[PerformanceReader]::new($p.StandardOutput)
     return $p
 }
 function Send($p,$id,$name,$arguments){
@@ -37,23 +43,16 @@ function Send($p,$id,$name,$arguments){
     $msg=@{jsonrpc='2.0';id=$id;method='tools/call';params=@{name=$name;arguments=$arguments;_meta=$meta}}
     $p.StandardInput.WriteLine(($msg|ConvertTo-Json -Compress -Depth 12));$p.StandardInput.Flush()
 }
-function Receive($p,$id){
-    $deadline=[Diagnostics.Stopwatch]::StartNew()
-    do{
-        $remaining=[Math]::Max(1,10000-$deadline.ElapsedMilliseconds)
-        $line=$p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromMilliseconds($remaining)).GetAwaiter().GetResult()
-        if($null -eq $line){throw 'PERF_EOF'}
-        $m=$line|ConvertFrom-Json -AsHashtable
-        if($m.Contains('id') -and $m.id -eq $id){
-            if($m.Contains('error') -or ($m.result.Contains('isError') -and $m.result.isError)){throw 'PERF_RPC_ERROR'}
-            return $m.result.structuredContent
-        }
-    }while($deadline.ElapsedMilliseconds -lt 10000)
-    throw 'PERF_RPC_TIMEOUT'
+function Read-Result($line){
+    $m=$line | ConvertFrom-Json -AsHashtable
+    if($m.Contains('error') -or ($m.result.Contains('isError') -and $m.result.isError)){throw 'PERF_RPC_ERROR'}
+    return $m.result.structuredContent
 }
 function Call($p,$id,$name,$arguments){
+    $task=$readers[$p.Id].Expect($id)
     Send $p $id $name $arguments
-    Receive $p $id
+    $reply=$task.GetAwaiter().GetResult()
+    Read-Result $reply.Line
 }
 function Require-Job($reply,[string]$phase){
     if($reply -isnot [Collections.IDictionary] -or -not $reply.Contains('status')){
@@ -70,16 +69,15 @@ function Confirm-Status($s){
     if($s.status -ne 'OK' -or $s.service_pid -ne $servicePid -or $s.execution_sid -ne 'S-1-5-18'){throw 'PERF_SERVICE_CHANGED'}
 }
 function Status-Round([int]$id){
-    # All three requests sent before reading. Elapsed is a conservative client
-    # observed upper bound (includes sequential response collection).
-    $clocks=@(foreach($p in $clients){
-        $watch=[Diagnostics.Stopwatch]::StartNew()
+    $pending=foreach($p in $clients){
+        $task=$readers[$p.Id].Expect($id)
         Send $p $id 'powershell_status' @{}
-        $watch
-    })
-    for($i=0;$i -lt $clients.Count;$i++){
-        Confirm-Status (Receive $clients[$i] $id)
-        $statusSamples.Add($clocks[$i].Elapsed.TotalMilliseconds)
+        $task
+    }
+    foreach($task in $pending){
+        $reply=$task.GetAwaiter().GetResult()
+        Confirm-Status (Read-Result $reply.Line)
+        $statusSamples.Add($reply.ElapsedMilliseconds)
     }
 }
 function Distribution($values){
@@ -146,7 +144,7 @@ try{
             if($j.job.state -ne 'QUEUED'){throw 'PERF_ADMISSION_FAILED'}
             $sequence++;$watch=[Diagnostics.Stopwatch]::StartNew()
             $clientIndex=($i+1)%3
-            $c=Call $clients[$clientIndex] $sequence 'powershell_job' @{action='cancel';job_id=$j.job.job_id}
+            $c=Call $clients[$clientIndex] $sequence 'powershell_job' @{action='cancel';job_id=$j.job.job_id;include_trace=$true}
             $elapsed=$watch.Elapsed.TotalMilliseconds
             $cancel.Add($elapsed)
             $null=Require-Job $c 'queued-cancel'
@@ -184,7 +182,10 @@ try{
     $last=Resources
     $status=Distribution $statusSamples;$admissionStats=Distribution $admission;$cancelStats=Distribution $cancel
     $soakStatusCount=$statusSamples.Count-$soakStatusStart
-    [pscustomobject]@{status='PASS';scope='LOCAL_RAW_SDK_NOT_REMOTE';clients=$ClientCount;service_pid=$servicePid;
+    $limits=@{status_p95=500;cancel_p95=500}
+    $passed=$status.p95_ms -le $limits.status_p95 -and
+        (-not $ExerciseJobs -or ($cancelStats -and $cancelStats.p95_ms -le $limits.cancel_p95))
+    [pscustomobject]@{status=$(if($passed){'PASS'}else{'FAIL'});acceptance_limits_ms=$limits;scope='LOCAL_RAW_SDK_NOT_REMOTE';clients=$ClientCount;service_pid=$servicePid;
         soak_seconds=[Math]::Round($soak.Elapsed.TotalSeconds,3);job_exercise=[bool]$ExerciseJobs;
         status_rounds=($statusSamples.Count/$ClientCount);
         soak_status_count=$soakStatusCount;

@@ -10,6 +10,13 @@ if(Get-Service $name -ErrorAction SilentlyContinue){throw 'SERVICE_ALREADY_EXIST
 $clients=[Collections.Generic.List[Diagnostics.Process]]::new()
 $meta=@{'io.modelcontextprotocol/protocolVersion'='2026-07-28';'io.modelcontextprotocol/clientCapabilities'=@{};'io.modelcontextprotocol/clientInfo'=@{name='r1-fixture';version='1'}}
 function Assert($ok,[string]$label){if(-not $ok){throw "FAIL $label"};Write-Host "PASS $label"}
+function Close-Clients {
+    foreach($p in $clients){
+        if(-not $p.HasExited){$p.StandardInput.Close();if(-not $p.WaitForExit(3000)){$p.Kill($true);$p.WaitForExit()}}
+        $p.Dispose()
+    }
+    $clients.Clear()
+}
 function Connect {
     $si=[Diagnostics.ProcessStartInfo]::new($Exe)
     $si.ArgumentList.Add('stdio')
@@ -743,22 +750,22 @@ try{
         @($doctor.checks|Where-Object {$_.component -eq 'Chrome' -and $_.status -eq 'NOT_TESTED'}).Count -eq 1 -and
         @($doctor.checks|Where-Object {$_.component -eq 'UpdateAcceptance' -and $_.status -eq 'NOT_TESTED'}).Count -eq 1) 'r6.doctor_v2_does_not_fake_external_chrome_or_update_acceptance'
     if($Performance){
+        Close-Clients
         # PowerShell is case-insensitive: never shadow the $Performance switch.
         $perfResult=& (Join-Path $PSScriptRoot 'Test-NativePerformance.ps1') -Exe $Exe -DurationSeconds 12 -ClientCount 10 -ExerciseJobs|ConvertFrom-Json
         Write-Host ('PERFORMANCE_BASELINE='+($perfResult|ConvertTo-Json -Depth 8 -Compress))
-        Assert ($perfResult.status -eq 'PASS' -and $perfResult.clients -eq 10 -and
+        Assert ($perfResult.clients -eq 10 -and
             $perfResult.status_latency.count -ge 100 -and
-            $perfResult.status_latency.p95_ms -le 500 -and
-            $perfResult.admission_latency.count -eq 12 -and $perfResult.cancel_latency.count -eq 12) 'r7.bounded_performance_fixture'
+            $perfResult.admission_latency.count -eq 12 -and $perfResult.cancel_latency.count -eq 12) 'r7.performance_sample_counts'
+        Assert ($perfResult.status_latency.p95_ms -le 500) "r7.status_p95_ms=$($perfResult.status_latency.p95_ms) limit=500"
+        Assert ($perfResult.cancel_latency.p95_ms -le 500) "r7.cancel_p95_ms=$($perfResult.cancel_latency.p95_ms) limit=500"
+        Assert ($perfResult.status -eq 'PASS') 'r7.bounded_performance_fixture'
     }
 
 
 
 }finally{
-    foreach($p in $clients){
-        if(-not $p.HasExited){$p.StandardInput.Close();if(-not $p.WaitForExit(3000)){$p.Kill($true);$p.WaitForExit()}}
-        $p.Dispose()
-    }
+    Close-Clients
     if(Get-Service $name -ErrorAction SilentlyContinue){Stop-Service $name -ErrorAction SilentlyContinue;sc.exe delete $name|Out-Host}
     if(Test-Path -LiteralPath $data){Remove-Item -LiteralPath $data -Recurse -Force}
 }
