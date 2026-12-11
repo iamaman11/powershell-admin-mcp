@@ -140,7 +140,7 @@ try{
             if($j.job.state -ne 'QUEUED'){throw 'PERF_ADMISSION_FAILED'}
             $sequence++;$watch=[Diagnostics.Stopwatch]::StartNew()
             $clientIndex=($i+1)%3
-            $c=Call $clients[$clientIndex] $sequence 'powershell_job' @{action='cancel';job_id=$j.job.job_id}
+            $c=Call $clients[$clientIndex] $sequence 'powershell_job' @{action='cancel';job_id=$j.job.job_id;include_trace=$true}
             $elapsed=$watch.Elapsed.TotalMilliseconds
             $cancel.Add($elapsed)
             $null=Require-Job $c 'queued-cancel'

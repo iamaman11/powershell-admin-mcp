@@ -28,12 +28,12 @@ internal static class PipeWire
     }
     internal static async Task WriteFrameAsync(Stream s, string value, CancellationToken token)
     {
-        byte[] body = Encoding.UTF8.GetBytes(value);
-        if (body.Length is < 1 or > 524288) throw new IOException("Invalid IPC frame length");
-        byte[] header = new byte[4];
-        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header, body.Length);
-        await s.WriteAsync(header, token);
-        await s.WriteAsync(body, token);
+        int length = Encoding.UTF8.GetByteCount(value);
+        if (length is < 1 or > 524288) throw new IOException("Invalid IPC frame length");
+        byte[] frame = new byte[sizeof(int) + length];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(frame, length);
+        Encoding.UTF8.GetBytes(value.AsSpan(), frame.AsSpan(sizeof(int)));
+        await s.WriteAsync(frame, token);
         await s.FlushAsync(token);
     }
 

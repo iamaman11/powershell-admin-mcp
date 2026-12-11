@@ -11,6 +11,9 @@ using Microsoft.Extensions.Logging;
 
 internal sealed class AdminService(ILogger<AdminService> logger, JobCoordinator jobs) : BackgroundService
 {
+    // Ten concurrent frontends can issue a status round while the worker is polling.
+    // Keep listener instances bounded separately from the durable job execution budget.
+    private const int PipeListeners = 12;
     private readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     [DllImport("kernel32.dll",SetLastError=true)]
     private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe,out uint session);
@@ -36,7 +39,7 @@ internal sealed class AdminService(ILogger<AdminService> logger, JobCoordinator 
     {
         logger.LogInformation("Administrative service starting. PID {Pid}", Environment.ProcessId);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        Task[] listeners = Enumerable.Range(0, 4).Select(_ => Listen(linked.Token)).Append(jobs.RunAsync(linked.Token)).ToArray();
+        Task[] listeners = Enumerable.Range(0, PipeListeners).Select(_ => Listen(linked.Token)).Append(jobs.RunAsync(linked.Token)).ToArray();
         try
         {
             var completed = await Task.WhenAny(listeners);
@@ -61,7 +64,7 @@ internal sealed class AdminService(ILogger<AdminService> logger, JobCoordinator 
     {
         while (!stop.IsCancellationRequested)
         {
-            using var pipe = NamedPipeServerStreamAcl.Create(ServiceIdentity.Pipe, PipeDirection.InOut, 4,
+            using var pipe = NamedPipeServerStreamAcl.Create(ServiceIdentity.Pipe, PipeDirection.InOut, PipeListeners,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, Security());
             string correlation = Guid.NewGuid().ToString("N");
             try
