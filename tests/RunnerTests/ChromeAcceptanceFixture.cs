@@ -414,6 +414,13 @@ internal static class ChromeAcceptanceFixture
             Console.WriteLine("PASS chrome_ci.universal_protocol_browser_schema_targets_calls " +
                 "typed_failures_profile_isolation_foreground_block_one_socket");
 
+            static bool ProfileRejectedBeforeDispatch(WindowActionResult? result) =>
+                result?.Status == WindowActionCode.CDP_CONTEXT_MISMATCH &&
+                result.Detail?.StartsWith("PROFILE_", StringComparison.Ordinal) == true &&
+                result.EffectState == WindowEffectState.NO_EFFECT &&
+                result.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
+                result.FailureStage == WindowFailureStage.CDP_TARGET;
+
             int rejectedBeforeDispatch = 0;
             for (int iteration = 0; iteration < Cycles; iteration++)
             {
@@ -474,11 +481,7 @@ internal static class ChromeAcceptanceFixture
                     // A *proven* NOT_DISPATCHED profile rejection is the only
                     // effectful-call response that permits new planning here.
                     // Re-resolve the element; never replay an unknown effect.
-                    if (planningAttempt < 3 && action?.Status == WindowActionCode.CDP_CONTEXT_MISMATCH &&
-                        action.Detail?.StartsWith("PROFILE_", StringComparison.Ordinal) == true &&
-                        action.EffectState == WindowEffectState.NO_EFFECT &&
-                        action.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
-                        action.FailureStage == WindowFailureStage.CDP_TARGET)
+                    if (planningAttempt < 3 && ProfileRejectedBeforeDispatch(action))
                     {
                         rejectedBeforeDispatch++;
                         continue;
@@ -592,21 +595,27 @@ internal static class ChromeAcceptanceFixture
                     $"{fileResult?.EffectEvidence}");
             Console.WriteLine("PASS chrome_ci.typed_file_input_selected_and_read_back");
 
-            string dragSource = await FindOwnedElement("CI_CDP_DRAG_SOURCE");
-            string dragTarget = await FindOwnedElement("CI_CDP_DROP_TARGET");
-            var dragReply = await ExchangeAsync(new(Action: new WindowActionRequest(
-                windowId!, dragSource, WindowActionKind.DRAG, null,
-                ExpectedName: "CI_CDP_DROP_COMPLETE",
-                ExpectedChange: WindowExpectedChange.APPEARS,
-                ExpectedProfile: selector, ExpectedUrl: url,
-                InputMode: WindowInputMode.CDP_ONLY, TargetElementId: dragTarget)));
-            var dragResult = dragReply.Action;
+            WindowActionResult? dragResult;
+            for (int attempt = 0; ; attempt++)
+            {
+                string dragSource = await FindOwnedElement("CI_CDP_DRAG_SOURCE");
+                string dragTarget = await FindOwnedElement("CI_CDP_DROP_TARGET");
+                var dragReply = await ExchangeAsync(new(Action: new WindowActionRequest(
+                    windowId!, dragSource, WindowActionKind.DRAG, null,
+                    ExpectedName: "CI_CDP_DROP_COMPLETE",
+                    ExpectedChange: WindowExpectedChange.APPEARS,
+                    ExpectedProfile: selector, ExpectedUrl: url,
+                    InputMode: WindowInputMode.CDP_ONLY, TargetElementId: dragTarget)));
+                dragResult = dragReply.Action;
+                if (attempt >= 2 || !ProfileRejectedBeforeDispatch(dragResult) || state.Drops != 0)
+                    break;
+            }
             if (dragResult?.Status != WindowActionCode.COMPLETED ||
                 dragResult.EffectState != WindowEffectState.EFFECT_VERIFIED ||
                 dragResult.FocusBehavior != WindowFocusBehavior.CDP_NO_NATIVE_ACTIVATION ||
                 !await UntilAsync(() => state.Drops == 1, TimeSpan.FromSeconds(4)))
                 throw new InvalidOperationException($"CI_CDP_DRAG_{dragResult?.Status}_" +
-                    $"{dragResult?.EffectEvidence}_drops={state.Drops}");
+                    $"{dragResult?.EffectEvidence}_detail={dragResult?.Detail}_drops={state.Drops}");
             Console.WriteLine("PASS chrome_ci.addressed_dom_drag_drop_verified");
 
             int expected = state.Clicks;
