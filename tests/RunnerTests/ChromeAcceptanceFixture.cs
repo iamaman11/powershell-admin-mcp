@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -60,10 +61,21 @@ internal static class ChromeAcceptanceFixture
         string nonce = Guid.NewGuid().ToString("N");
         string url = $"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/{nonce}/index";
         using var serverStop = new CancellationTokenSource();
-        Task accepting = ServeAsync(server, nonce, state, serverStop.Token);
+        Task accepting = Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            ServeAsync(server, nonce, state, serverStop.Token)));
         Process? browser = null;
         try
         {
+            // A speculative idle TCP connection must not block a real HTTP request.
+            // Verify this before the browser starts, without changing effect counters.
+            using (var idle = new TcpClient())
+            using (var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(3) })
+            {
+                await idle.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)server.LocalEndpoint).Port);
+                if (!(await probe.GetStringAsync(url)).Contains("CI_CDP_VALUE", StringComparison.Ordinal))
+                    throw new InvalidOperationException("CI_HTTP_PARALLEL_ACCEPT_FAILED");
+            }
+            Console.WriteLine("PASS chrome_ci.http_idle_connection_does_not_block_request");
             var info = new ProcessStartInfo(chrome)
             {
                 UseShellExecute = false,
@@ -493,23 +505,28 @@ internal static class ChromeAcceptanceFixture
 
                 int expectedClicks = (iteration + 1) / 2;
                 bool observed = await UntilAsync(() => setText
-                    ? state.LastText == value : state.Clicks == expectedClicks,
+                    ? state.InputReports.ContainsKey(value) : Volatile.Read(ref state.Clicks) == expectedClicks,
                     // The DOM postcondition above is separately verified by
                     // CDP. The CI fixture's HTTP-side event readback may lag
                     // under runner CPU pressure; wait longer, never resend.
                     TimeSpan.FromSeconds(5));
                 if (!observed)
                     throw new InvalidOperationException($"CI_CDP_EFFECT cycle={iteration} " +
-                        $"clicks={state.Clicks} text={state.LastText}");
+                        $"clicks={state.Clicks} expected_text={value} input_reports={state.InputReports.Count} " +
+                        $"http_idle_timeouts={state.IdleTimeouts} http_transport_errors={state.TransportErrors}");
                 break;
                 }
             }
 
-            if (state.Clicks != Cycles / 2 || state.Inputs < Cycles / 2)
+            if (state.Clicks != Cycles / 2 || state.Inputs < Cycles / 2 ||
+                Enumerable.Range(0, Cycles).Where(i => i % 2 == 0)
+                    .Any(i => !state.InputReports.ContainsKey($"CI_CDP_CYCLE_{i:D3}")))
                 throw new InvalidOperationException("CI_CDP_FINAL_EFFECT_COUNT_MISMATCH");
             Console.WriteLine($"PASS chrome_ci.100_status_inspect_action_verify_cycles " +
                 $"clicks={state.Clicks} inputs={state.Inputs} owner={self.Id} generation={generation} " +
-                $"no_effect_profile_rejections={rejectedBeforeDispatch}");
+                $"no_effect_profile_rejections={rejectedBeforeDispatch} " +
+                $"input_reports={state.InputReports.Count} http_idle_timeouts={state.IdleTimeouts} " +
+                $"http_transport_errors={state.TransportErrors}");
 
             // Two real DOM interactions in this isolated CI-owned browser.
             // Neither uses OS input or a second CDP owner.
@@ -1490,7 +1507,9 @@ internal static class ChromeAcceptanceFixture
         internal int Confirmations;
         internal int StaleClicks;
         internal int OffscreenClicks;
-        internal string LastText = "";
+        internal readonly ConcurrentDictionary<string, int> InputReports = new(StringComparer.Ordinal);
+        internal int IdleTimeouts;
+        internal int TransportErrors;
     }
 
     private static async Task ServeAsync(TcpListener listener, string nonce, FixtureState state,
@@ -1499,10 +1518,27 @@ internal static class ChromeAcceptanceFixture
         while (!cancel.IsCancellationRequested)
         {
             using var client = await listener.AcceptTcpClientAsync(cancel);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var token = deadline.Token;
+            try
+            {
             using NetworkStream stream = client.GetStream();
             using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-            string? line = await reader.ReadLineAsync(cancel);
+            string? line = await reader.ReadLineAsync(token);
             if (line is null) continue;
+            // Read the complete request headers before closing the connection.
+            // Closing a TCP socket with unread request bytes can reset it.
+            int headerChars = line.Length;
+            for (int headerCount = 0; ; headerCount++)
+            {
+                string? headerLine = await reader.ReadLineAsync(token);
+                if (headerLine is null) throw new IOException("CI_HTTP_INCOMPLETE_HEADERS");
+                if (headerLine.Length == 0) break;
+                headerChars += headerLine.Length;
+                if (headerCount >= 100 || headerChars > 32768)
+                    throw new IOException("CI_HTTP_HEADERS_TOO_LARGE");
+            }
             string route = line.Split(' ').ElementAtOrDefault(1) ?? "";
             string body;
             string contentType;
@@ -1577,12 +1613,8 @@ internal static class ChromeAcceptanceFixture
                 else if (query.StartsWith("text=", StringComparison.Ordinal))
                 {
                     string text = Uri.UnescapeDataString(query[5..]);
-                    // Chrome issues independent fetches for successive input
-                    // events. Network scheduling can deliver an older value
-                    // after a newer one; the test's readback is a monotonic
-                    // sequence, not arrival order. Missing effects still fail.
-                    if (string.CompareOrdinal(text, Volatile.Read(ref state.LastText)) > 0)
-                        Volatile.Write(ref state.LastText, text);
+                    // Preserve each exact input event independently of arrival order.
+                    state.InputReports.AddOrUpdate(text, 1, (_, count) => count + 1);
                     Interlocked.Increment(ref state.Inputs);
                 }
                 body = "OK";
@@ -1596,8 +1628,13 @@ internal static class ChromeAcceptanceFixture
             byte[] payload = Encoding.UTF8.GetBytes(body);
             byte[] header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: {contentType}\r\n" +
                 $"Content-Length: {payload.Length}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
-            await stream.WriteAsync(header, cancel);
-            await stream.WriteAsync(payload, cancel);
+            await stream.WriteAsync(header, token);
+            await stream.WriteAsync(payload, token);
+            }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+            { Interlocked.Increment(ref state.IdleTimeouts); }
+            catch (IOException) when (!cancel.IsCancellationRequested)
+            { Interlocked.Increment(ref state.TransportErrors); }
         }
     }
 }
