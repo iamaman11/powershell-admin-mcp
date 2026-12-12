@@ -6,7 +6,11 @@ using System.Text.Json;
  // identity, credential access, token duplication or additional network listener.
 internal enum WorkerStopSignal { NONE, OPERATOR_CANCELLED, WATCHDOG_EXPIRED, LEASE_LOST, WORKER_STOPPING, IPC_REJECTED }
 
-internal sealed record WorkerObservation(WorkerStopSignal Signal,int TransientFailures,StatusCode? LastFailure,string? Correlation);
+internal sealed record WorkerTiming(long ClaimRoundTripMs,long DispatchDelayMs,long RunnerPrologueMs,
+    int HeartbeatCount,long MaxHeartbeatSchedulingDelayMs,long MaxHeartbeatIpcMs,long LastConfirmedAgeMs,
+    long RunnerObservedMs,long UploadMs,long CompletionMs);
+internal sealed record WorkerObservation(WorkerStopSignal Signal,int TransientFailures,StatusCode? LastFailure,
+    string? Correlation,WorkerTiming? Timing=null);
 
 internal static class UserWorker
 {
@@ -32,9 +36,10 @@ internal static class UserWorker
                 }
                 long sent=Environment.TickCount64;
                 var reply=await Request(new(WorkerAction.poll),stop);
+                long received=Environment.TickCount64;
                 if(reply.Code==StatusCode.OK && reply.Worker?.Work is {} work)
                     running.Add(Task.Run(()=>RunIsolatedAsync(
-                        ()=>ExecuteAsync(work,sent,Request,PowerShellRunner.RunAsync,lifetime.Token,PulseInterval,ReadCompletion,observation=>Report(work,"USER_WORKER_OBSERVATION",observation:observation)),
+                        ()=>ExecuteAsync(work,sent,Request,PowerShellRunner.RunAsync,lifetime.Token,PulseInterval,ReadCompletion,observation=>Report(work,"USER_WORKER_OBSERVATION",observation:observation),received),
                         e=>Report(work,"USER_JOB_FAULT",error:e))));
                 else
                     await Task.Delay(500,stop);
@@ -66,8 +71,11 @@ internal static class UserWorker
         // No command, output, exception message or credential in Event Log.
         try
         {
+            var timing=observation?.Timing;
+            string phases=timing is null?"":
+                $" claim_round_trip_ms={timing.ClaimRoundTripMs} dispatch_delay_ms={timing.DispatchDelayMs} runner_prologue_ms={timing.RunnerPrologueMs} heartbeat_count={timing.HeartbeatCount} heartbeat_schedule_delay_max_ms={timing.MaxHeartbeatSchedulingDelayMs} heartbeat_ipc_max_ms={timing.MaxHeartbeatIpcMs} last_confirmed_age_ms={timing.LastConfirmedAgeMs} runner_observed_ms={timing.RunnerObservedMs} upload_ms={timing.UploadMs} completion_ms={timing.CompletionMs}";
             EventLog.WriteEntry("WindowsAdminMCP",
-                $"{code} job_id={work.JobId} step={work.Step} worker_pid={Environment.ProcessId} status={reply?.Code??observation?.LastFailure} correlation_id={reply?.Correlation??observation?.Correlation} signal={observation?.Signal} transient_failures={observation?.TransientFailures} error_type={error?.GetType().Name} hresult={error?.HResult}",
+                $"{code} job_id={work.JobId} step={work.Step} worker_pid={Environment.ProcessId} status={reply?.Code??observation?.LastFailure} correlation_id={reply?.Correlation??observation?.Correlation} signal={observation?.Signal} transient_failures={observation?.TransientFailures} error_type={error?.GetType().Name} hresult={error?.HResult}{phases}",
                 EventLogEntryType.Warning);
         }
         catch(Exception e) when(e is System.Security.SecurityException or System.ComponentModel.Win32Exception or
@@ -85,8 +93,13 @@ internal static class UserWorker
         Func<string,int,string?,CancellationToken,Task<ExecutionResult>> run,
         CancellationToken stop,TimeSpan pulseInterval,
         Func<UserWork,CancellationToken,Task<ExecutionResult?>>? readback=null,
-        Action<WorkerObservation>? observe=null)
+        Action<WorkerObservation>? observe=null,long? claimReceived=null)
     {
+        long entered=Environment.TickCount64;
+        long claimArrival=claimReceived??entered;
+        int heartbeatCount=0;
+        long maxScheduleDelay=0,maxHeartbeatIpc=0;
+        long pulseMs=(long)Math.Ceiling(pulseInterval.TotalMilliseconds);
         using var cancel=new CancellationTokenSource();
         using var watchdog=new CancellationTokenSource();
         int observedSignal=0;
@@ -115,21 +128,27 @@ internal static class UserWorker
         // not response arrival. A delayed acknowledgement cannot create extra authority.
         Renew(claimSent);
         string cwd=work.Cwd.Length==0?Environment.GetFolderPath(Environment.SpecialFolder.UserProfile):work.Cwd;
+        long runnerStarted=Environment.TickCount64;
         var running=run(work.Command,work.TimeoutSeconds,cwd,cancel.Token);
+        long runnerPrologue=Environment.TickCount64-runnerStarted;
         try
         {
             while(!running.IsCompleted && !cancel.IsCancellationRequested)
             {
+                long waitStarted=Environment.TickCount64;
                 await Task.WhenAny(running,Task.Delay(pulseInterval,stop));
                 if(running.IsCompleted || cancel.IsCancellationRequested)break;
                 stop.ThrowIfCancellationRequested();
                 long sent=Environment.TickCount64;
+                maxScheduleDelay=Math.Max(maxScheduleDelay,Math.Max(0,sent-waitStarted-pulseMs));
                 if(RemainingAuthorityMs(confirmedAt,sent)==0)
                 {
                     Signal(WorkerStopSignal.WATCHDOG_EXPIRED);
                     break;
                 }
+                heartbeatCount++;
                 var pulse=await request(new(WorkerAction.heartbeat,work.LeaseId),stop);
+                maxHeartbeatIpc=Math.Max(maxHeartbeatIpc,Environment.TickCount64-sent);
                 // Do not revive a cancelled or expired local authority window.
                 if(RemainingAuthorityMs(confirmedAt,Environment.TickCount64)==0)
                     Signal(WorkerStopSignal.WATCHDOG_EXPIRED);
@@ -154,23 +173,51 @@ internal static class UserWorker
             // never replace a real exit or a separate stream-drain failure.
             watchdog.CancelAfter(Timeout.InfiniteTimeSpan);
             var signal=(WorkerStopSignal)Volatile.Read(ref observedSignal);
-            if(signal!=WorkerStopSignal.NONE || lastFailure is not null)
-                observe?.Invoke(new(signal,transientFailures,lastFailure,failureCorrelation));
+            long runnerObserved=Environment.TickCount64;
+            long confirmedAge=runnerObserved-confirmedAt;
             if(signal!=WorkerStopSignal.NONE &&
                 result.Status is (ExecutionState.CANCELLED_UNKNOWN_EFFECT or ExecutionState.CANCELLED_BEFORE_EXECUTION) &&
                 result.Stage is (null or "PROCESS_INTERRUPTED" or "BEFORE_START"))
                 result=result with {Stage="USER_"+signal};
-            if(!stop.IsCancellationRequested)
+            long uploadMs=0,completionMs=0;
+            bool deliveryUnconfirmed=false;
+            try
             {
-                bool upload=result.Stdout.Length>PowerShellRunner.OutputPageChars ||
-                    result.Stderr.Length>PowerShellRunner.OutputPageChars;
-                if(upload)
+                if(!stop.IsCancellationRequested)
                 {
-                    await UploadStreamAsync(work,"stdout",result.Stdout,request,stop);
-                    await UploadStreamAsync(work,"stderr",result.Stderr,request,stop);
+                    deliveryUnconfirmed=true;
+                    bool upload=result.Stdout.Length>PowerShellRunner.OutputPageChars ||
+                        result.Stderr.Length>PowerShellRunner.OutputPageChars;
+                    if(upload)
+                    {
+                        long uploadStarted=Environment.TickCount64;
+                        try
+                        {
+                            await UploadStreamAsync(work,"stdout",result.Stdout,request,stop);
+                            await UploadStreamAsync(work,"stderr",result.Stderr,request,stop);
+                        }
+                        finally {uploadMs=Environment.TickCount64-uploadStarted;}
+                    }
+                    long completionStarted=Environment.TickCount64;
+                    AdminResponse? ack;
+                    try {ack=await ConfirmCompletionAsync(work,result,request,readback,stop,upload);}
+                    finally {completionMs=Environment.TickCount64-completionStarted;}
+                    deliveryUnconfirmed=ack is not null;
+                    if(ack is not null)Report(work,"USER_COMPLETION_UNCONFIRMED",ack);
                 }
-                var ack=await ConfirmCompletionAsync(work,result,request,readback,stop,upload);
-                if(ack is not null)Report(work,"USER_COMPLETION_UNCONFIRMED",ack);
+            }
+            finally
+            {
+                // Capture phases only for a failure or a delay exceeding one pulse.
+                // Event Log writes occur after delivery, never on the heartbeat path.
+                var timing=new WorkerTiming(claimArrival-claimSent,entered-claimArrival,
+                    runnerPrologue,heartbeatCount,maxScheduleDelay,maxHeartbeatIpc,confirmedAge,
+                    runnerObserved-runnerStarted,uploadMs,completionMs);
+                if(signal!=WorkerStopSignal.NONE || lastFailure is not null || deliveryUnconfirmed ||
+                    timing.ClaimRoundTripMs>=pulseMs || timing.DispatchDelayMs>=pulseMs ||
+                    runnerPrologue>=pulseMs || maxScheduleDelay>=pulseMs || maxHeartbeatIpc>=pulseMs ||
+                    uploadMs>=pulseMs || completionMs>=pulseMs)
+                    observe?.Invoke(new(signal,transientFailures,lastFailure,failureCorrelation,timing));
             }
         }
         finally
