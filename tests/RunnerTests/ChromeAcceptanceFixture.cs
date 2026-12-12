@@ -572,14 +572,14 @@ internal static class ChromeAcceptanceFixture
                 throw new InvalidOperationException("CI_CDP_FINAL_EFFECT_COUNT_MISMATCH");
             foreach (int i in Enumerable.Range(0, Cycles).Where(i => i % 2 == 0))
             {
-                string expected = $"CI_CDP_CYCLE_{i:D3}";
-                if (!pageInputEvidence.TryGetValue(expected, out string? entry))
-                    throw new InvalidOperationException($"CI_INPUT_EVENT_MISSING_{expected}");
+                string expectedInputValue = $"CI_CDP_CYCLE_{i:D3}";
+                if (!pageInputEvidence.TryGetValue(expectedInputValue, out string? entry))
+                    throw new InvalidOperationException($"CI_INPUT_EVENT_MISSING_{expectedInputValue}");
                 using var observedInput = JsonDocument.Parse(entry);
                 var input = observedInput.RootElement;
                 if (input.GetProperty("count").GetInt32() != 1 ||
                     !input.GetProperty("trusted").GetBoolean())
-                    throw new InvalidOperationException($"CI_INPUT_EVENT_INVALID_{expected}_{entry}");
+                    throw new InvalidOperationException($"CI_INPUT_EVENT_INVALID_{expectedInputValue}_{entry}");
             }
             Console.WriteLine($"PASS chrome_ci.exact_trusted_input_events_and_independent_http_receipts " +
                 $"page_events={pageInputEvidence.Count} server_events={state.InputReports.Count}");
