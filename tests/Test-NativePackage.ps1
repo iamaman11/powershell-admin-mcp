@@ -302,8 +302,14 @@ try{
         if($name -eq 'powershell_exec' -or ($name -eq 'powershell_job' -and $arguments.action -eq 'submit')){$arguments.execution_context='SYSTEM'}
         $msg=@{jsonrpc='2.0';id=$id;method='tools/call';params=@{name=$name;arguments=$arguments;_meta=$meta}}
         $p.StandardInput.WriteLine(($msg|ConvertTo-Json -Depth 10 -Compress));$p.StandardInput.Flush()
+        # Exec's documented synchronous wait is min(timeout + 5, 90) seconds.
+        # The client must not abandon its response before that budget expires.
+        $replySeconds=10
+        if($name -eq 'powershell_exec'){
+            $replySeconds=[Math]::Min([int]$arguments.timeout_seconds+5,90)+5
+        }
         do{
-            $line=$p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+            $line=$p.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds($replySeconds)).GetAwaiter().GetResult()
             if($null -eq $line){throw 'RPC_EOF'}
             $m=$line|ConvertFrom-Json -AsHashtable
         }while(-not $m.Contains('id') -or $m.id -ne $id)
@@ -361,7 +367,7 @@ try{
         $newDigest=(Get-FileHash -LiteralPath $replacementZip).Hash
         $updated=& $installer -Action Install -PackagePath $replacementZip -ExpectedSha256 $newDigest -ExpectedCommit $manifest.commit|ConvertFrom-Json
         Check ($updated.status -eq 'INSTALLED_OFFLINE' -and $updated.commit -eq $manifest.commit -and (Test-Path -LiteralPath (Join-Path $root 'native\upgrade-fixture.txt'))) 'r6.actual_second_package_installed'
-        function Read-SavedJob {
+        function Read-SavedJob([string]$JobId=$saved.job_id) {
             Start-Service WindowsAdminMCP
             try{
                 With-Client {
@@ -373,12 +379,33 @@ try{
                         Start-Sleep -Milliseconds 100
                     }while($clock.Elapsed.TotalSeconds -lt 10)
                     if($s.status -ne 'OK'){throw 'SERVICE_NOT_READY'}
-                    Call-Tool $p 2 'powershell_job' @{action='logs';job_id=$saved.job_id}
+                    Call-Tool $p 2 'powershell_job' @{action='logs';job_id=$JobId}
                 }
             }finally{Stop-Service WindowsAdminMCP}
         }
         $read=Read-SavedJob
         Check ($read.status -eq 'OK' -and $read.job.job_id -eq $saved.job_id -and $read.job.execution.stdout.Trim() -ceq 'upgrade-preserved') 'r6.job_preserved_after_package_update'
+        function Write-CandidateEvidence([string]$Phase,[System.Collections.IDictionary]$Execution){
+            # Only bounded metadata from the synthetic command; no output, scripts or credentials.
+            $evidence=[ordered]@{phase=$Phase}
+            foreach($key in @('status','stage','exit_code','job_id','correlation_id','audit_persisted',
+                'output_truncated','stdout_total_chars','stderr_total_chars','stdout_next_offset','stderr_next_offset',
+                'elapsed_ms','timing')){
+                if($Execution.Contains($key)){$evidence[$key]=$Execution[$key]}
+            }
+            $evidence.stdout_length=([string]$Execution['stdout']).Length
+            $evidence.stderr_length=([string]$Execution['stderr']).Length
+            Write-Host ('H1_RESULT '+($evidence|ConvertTo-Json -Depth 6 -Compress))
+        }
+        function Assert-CandidateResult([System.Collections.IDictionary]$Execution,[string]$Label){
+            Write-CandidateEvidence $Label $Execution
+            Check ($Execution['status'] -ceq 'COMPLETED' -and $Execution['exit_code'] -eq 0 -and
+                $Execution['audit_persisted'] -eq $true -and $Execution['output_truncated'] -eq $false -and
+                ([string]$Execution['stdout']).Trim() -ceq 'candidate-preserved' -and
+                [string]$Execution['stderr'] -ceq ('e'*16000) -and
+                $Execution['stderr_total_chars'] -eq 16000 -and
+                $null -eq $Execution['stderr_next_offset']) $Label
+        }
         Start-Service WindowsAdminMCP
         try{
             $candidateSaved=With-Client {
@@ -392,11 +419,39 @@ try{
                 if($s.status -ne 'OK'){throw 'SERVICE_NOT_READY'}
                 $buildTree=(& git rev-parse 'HEAD^{tree}').Trim()
                 Check ($LASTEXITCODE -eq 0 -and $s.versions.informational_version.EndsWith('+'+$buildTree)) 'h1.candidate_binary_running'
-                Call-Tool $p 2 'powershell_exec' @{command="[Console]::Error.Write(('e'*16000)); Write-Output 'candidate-preserved'";operation_key='h1-candidate-durable';timeout_seconds=10}
+                $initial=Call-Tool $p 2 'powershell_exec' @{command="[Console]::Error.Write(('e'*16000)); Write-Output 'candidate-preserved'";operation_key='h1-candidate-durable';timeout_seconds=10}
+                Write-CandidateEvidence 'exec' $initial
+                $jobId=[string]$initial['job_id']
+                Check (-not [string]::IsNullOrWhiteSpace($jobId)) 'h1.candidate_job_identity'
+                if($initial['status'] -ceq 'COMPLETED'){
+                    Assert-CandidateResult $initial 'h1.candidate_inline_result'
+                }else{
+                    # PENDING is the published async contract, not execution failure.
+                    # Never submit the command again; read its original durable job.
+                    Check ($initial['status'] -ceq 'PENDING') 'h1.candidate_exec_completed_or_pending'
+                }
+                $readClock=[Diagnostics.Stopwatch]::StartNew()
+                $id=2
+                do{
+                    $id++
+                    $receipt=Call-Tool $p $id 'powershell_job' @{action='logs';job_id=$jobId}
+                    Check ($receipt['status'] -ceq 'OK' -and $receipt['job']['job_id'] -ceq $jobId) 'h1.candidate_read_identity'
+                    $job=$receipt['job']
+                    if($job['state'] -ceq 'COMPLETED'){break}
+                    Check ($job['state'] -in @('QUEUED','RUNNING')) ('h1.candidate_nonterminal_'+$job['state'])
+                    if($readClock.Elapsed.TotalSeconds -ge 15){throw 'H1_DURABLE_READ_TIMEOUT'}
+                    Start-Sleep -Milliseconds 250
+                }while($true)
+                Assert-CandidateResult $job['execution'] 'h1.candidate_durable_result_written'
+                return $jobId
             }
-            Check ($candidateSaved.status -eq 'COMPLETED' -and $candidateSaved.audit_persisted -and
-                $candidateSaved.stderr.Length -eq 16000 -and -not $candidateSaved.output_truncated) 'h1.candidate_durable_result_written'
         }finally{Stop-Service WindowsAdminMCP}
+        # A separate service lifetime and client must read the same persisted bytes.
+        $candidateRead=Read-SavedJob $candidateSaved
+        Check ($candidateRead['status'] -ceq 'OK' -and
+            $candidateRead['job']['job_id'] -ceq $candidateSaved -and
+            $candidateRead['job']['state'] -ceq 'COMPLETED') 'h1.candidate_restart_read_identity'
+        Assert-CandidateResult $candidateRead['job']['execution'] 'h1.candidate_durable_result_after_restart'
         # Negative metadata fixture: target claims schema 2, current SQLite
         # is now schema 5. No old executable or DB is actually restored.
         $priorManifest=Join-Path $root '.rollback\manifest.json'
