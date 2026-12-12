@@ -1632,7 +1632,9 @@ internal static class ChromeAcceptanceFixture
                     "const prior=JSON.parse(ledger.getAttribute(key)||'null');" +
                     "const evidence={count:(prior?.count||0)+1,trusted:e.isTrusted," +
                     "inputType:e.inputType||'',fetch:'STARTED'};" +
-                    "const record=()=>ledger.setAttribute(key,JSON.stringify(evidence));record();" +
+                    "ledger.setAttribute(key,JSON.stringify(evidence));" +
+                    "const record=()=>{const latest=JSON.parse(ledger.getAttribute(key));" +
+                    "if(latest.count===evidence.count)ledger.setAttribute(key,JSON.stringify(evidence));};" +
                     "fetch('/REPLACE/report?text='+encodeURIComponent(value))" +
                     ".then(async r=>{evidence.fetch=(r.ok && await r.text()==='OK')?'ACK':'HTTP_ERROR';record()})" +
                     ".catch(err=>{evidence.fetch='FAILED:'+err.name;record()});});" +
