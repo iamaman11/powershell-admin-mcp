@@ -195,6 +195,12 @@ try{
     $degraded=& (Join-Path $root 'native\NativeStartup.ps1') -Action Status|ConvertFrom-Json
     Check (-not $degraded.startup_ready -and -not $degraded.logon_enabled -and
         $degraded.service_start -eq 'Manual') 'r6.reproduce_stopped_manual_disabled_startup'
+    $degradedStartup=& (Join-Path $root 'native\NativeStartup.ps1') -Action StartupStatus|ConvertFrom-Json
+    Check (-not $degradedStartup.startup_ready -and -not $degradedStartup.logon_enabled -and
+        $degradedStartup.service_start -eq 'Manual' -and
+        $degradedStartup.definition_valid -eq $degraded.definition_valid -and
+        $degradedStartup.service_binding_valid -eq $degraded.service_binding_valid -and
+        -not $degradedStartup.PSObject.Properties['tunnel_profiles']) 'r6.startup_only_preserves_degraded_evidence'
     $repaired=& $installer -Action Prepare -ExpectedCommit $result.commit|ConvertFrom-Json
     $task=Get-ScheduledTask -TaskName 'WindowsAdminMCP-Tunnel'
     Check ($repaired.status -eq 'TRIAL_PREPARED' -and $repaired.logon_enabled -and
@@ -212,6 +218,12 @@ try{
     $state=& $startup -Action Status|ConvertFrom-Json
     Check ($state.definition_valid -and $state.service_binding_valid -and $state.startup_ready -and
         $state.logon_enabled -and $state.service_start -eq 'Auto') 'r6.trial_startup_readback_durable'
+    $startupOnly=& $startup -Action StartupStatus|ConvertFrom-Json
+    Check ($startupOnly.startup_ready -and $startupOnly.definition_valid -and
+        $startupOnly.service_binding_valid -and $startupOnly.logon_enabled -and
+        $startupOnly.service_start -eq $state.service_start -and $startupOnly.recovery.ready -and
+        -not $startupOnly.PSObject.Properties['tunnel_instances'] -and
+        $null -ne $state.PSObject.Properties['tunnel_profiles']) 'r6.startup_only_preserves_ready_evidence'
     $doctorInfo=[Diagnostics.ProcessStartInfo]::new($native)
     $doctorInfo.ArgumentList.Add('doctor');$doctorInfo.UseShellExecute=$false
     $doctorInfo.RedirectStandardOutput=$true;$doctorInfo.RedirectStandardError=$true
@@ -226,6 +238,10 @@ try{
     $doctor=Read-Doctor
     Check ($doctor.package.status -eq 'VERIFIED' -and $doctor.package.commit -eq $result.commit -and
         $doctor.startup.definitionValid -and $doctor.startup.ready) 'r6.doctor_installed_manifest_and_startup'
+    $startupCheck=@($doctor.checks|Where-Object {$_.component -eq 'Startup'})
+    Check ($startupCheck.Count -eq 1 -and $startupCheck[0].reason -eq 'OBSERVED' -and
+        $startupCheck[0].elapsedMs -ge 0 -and $startupCheck[0].elapsedMs -le $doctor.elapsedMs) 'r6.doctor_startup_timing'
+    Write-Host ('DOCTOR_TIMING total_ms='+$doctor.elapsedMs+' startup_ms='+$startupCheck[0].elapsedMs)
     $unexpected=Join-Path $root 'native\unexpected-fixture.txt'
     try{
         [IO.File]::WriteAllText($unexpected,'fixture')
@@ -233,7 +249,8 @@ try{
         $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
         Set-Acl -LiteralPath $unexpected -AclObject $acl
         $doctor=Read-Doctor
-        Check ($doctor.package.status -eq 'FILE_SET_MISMATCH' -and $null -eq $doctor.startup) 'r6.doctor_unexpected_file_blocks_script'
+        Check ($doctor.package.status -eq 'FILE_SET_MISMATCH' -and $null -eq $doctor.startup -and
+            @($doctor.checks|Where-Object {$_.component -eq 'Startup' -and $_.reason -eq 'STARTUP_NOT_TESTED'}).Count -eq 1) 'r6.doctor_unexpected_file_blocks_script'
     }finally{Remove-Item -LiteralPath $unexpected -Force}
     $offline=& $installer -Action Maintenance -ExpectedCommit $result.commit|ConvertFrom-Json
     Check ($offline.status -eq 'MAINTENANCE_READY' -and $offline.service_start -eq 'Manual' -and
