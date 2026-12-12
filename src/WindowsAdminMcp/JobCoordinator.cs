@@ -22,7 +22,7 @@ internal sealed partial class JobCoordinator(ILogger<JobCoordinator> logger) : I
     internal bool AdmissionOpen { get { lock(gate) return connection is not null && !Draining; } }
     private SqliteConnection Db => connection ?? throw new InvalidOperationException("Store unavailable");
     private const string Columns = "job_id,op_key,state,command_hash,created_utc,updated_utc,completed_steps,step_count,reboot_evidence,reconciliation,history_pruned_utc,user_sid,user_session,user_logon_sid,resource_key";
-    internal const int DetailedLimit=10000, RetentionDays=30, TombstoneDays=90, PruneBatch=8;
+    internal const int DetailedLimit=50_000, RetentionDays=30, TombstoneDays=90, PruneBatch=8;
     internal const long MetadataLimit=100000, DatabaseBytesLimit=512L*1024*1024, AdmissionHeadroomBytes=1024*1024;
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
