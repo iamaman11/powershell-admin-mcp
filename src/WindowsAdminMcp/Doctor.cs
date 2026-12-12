@@ -16,7 +16,8 @@ public enum DoctorReason
     RECONCILIATION_REQUIRED, NETWORK_NOT_READY, BOOT_UNPROVEN, REMOTE_NOT_TESTED,
     STARTUP_NOT_TESTED, DESKTOP_NOT_TESTED, EXTERNAL_RECEIPT_MATCHED, EXTERNAL_RECEIPT_INVALID, MANIFEST_UNVERIFIED, STARTUP_NOT_READY, STARTUP_READBACK_FAILED,
     DECLARED_TOOL_CATALOG_VERIFIED, TOOL_CATALOG_INCOMPLETE, CHROME_NOT_PROBED, CLIENT_SCHEMA_NOT_VERIFIED,
-    UPDATE_TRIAL_PENDING, UPDATE_ACCEPTANCE_NOT_VERIFIED, UPDATE_READBACK_FAILED
+    UPDATE_TRIAL_PENDING, UPDATE_ACCEPTANCE_NOT_VERIFIED, UPDATE_READBACK_FAILED,
+    STARTUP_READBACK_TIMEOUT, STARTUP_READBACK_PROCESS_FAILED, STARTUP_READBACK_INVALID_RESPONSE
 }
 [JsonConverter(typeof(JsonStringEnumConverter<DoctorComponent>))]
 public enum DoctorComponent { Native, Package, PowerShell, Service, Store, Boot, Tun, Vendor, Remote, Startup, Desktop,
@@ -25,7 +26,8 @@ public enum DoctorComponent { Native, Package, PowerShell, Service, Store, Boot,
 public enum DoctorAction { NONE, VERIFY_INSTALLATION, CHECK_SERVICE, INSPECT_JOBS, CHECK_BOOT_LOG, CHECK_INTERNET,
     VERIFY_SUPPORTED_REMOTE_ACCESS, VERIFY_STARTUP, VERIFY_INTERACTIVE_DESKTOP,
     CHECK_LOCAL_MCP_TOOLS, CHECK_CHROME_CONNECTION, VERIFY_PUBLISHED_CLIENT_SCHEMA, VERIFY_UPDATE_ACCEPTANCE }
-public sealed record DoctorCheck(DoctorComponent Component,DoctorState Status,DoctorReason Reason,DoctorAction NextAction);
+public sealed record DoctorCheck(DoctorComponent Component,DoctorState Status,DoctorReason Reason,DoctorAction NextAction,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] long? ElapsedMs=null);
 public sealed record DoctorSnapshot(
     [property:JsonPropertyName("status")] DoctorState Status,
     [property:JsonPropertyName("checks")] DoctorCheck[] Checks,
@@ -58,13 +60,13 @@ internal static class Doctor
 {
     // No screenshots, credentials, external requests, scheduler changes or
     // second SQLite connection. The existing startup check runs only a verified
-    // local PowerShell Status script. The service owns the store summary.
+    // local PowerShell StartupStatus script. The service owns the store summary.
     internal static async Task<DoctorReport> ObserveAsync(string? evidencePath=null)
     {
         var clock=Stopwatch.StartNew();
         var checks=new List<DoctorCheck>();
-        void Add(DoctorComponent c,DoctorState s,DoctorReason r,DoctorAction a=DoctorAction.NONE)
-            => checks.Add(new(c,s,r,a));
+        void Add(DoctorComponent c,DoctorState s,DoctorReason r,DoctorAction a=DoctorAction.NONE,long? elapsedMs=null)
+            => checks.Add(new(c,s,r,a,elapsedMs));
         string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsAdminMCP");
         string native=Path.Combine(root,"native","WindowsAdminMCP.exe");
         string vendor=Path.Combine(root,"client","tunnel-client-runtime.exe");
@@ -111,6 +113,7 @@ internal static class Doctor
         var tun=TunDependency.Observe();
         string[]? networkModes=null;
         bool? internetRequired=null;
+        int? expectedTunnels=null;
         try
         {
             using var actor=WindowsIdentity.GetCurrent();
@@ -118,6 +121,7 @@ internal static class Doctor
                 "WindowsAdminMCP"),actor.User);
             networkModes=profiles.Select(p=>$"{p.Id}:{p.NetworkMode}").ToArray();
             internetRequired=profiles.Any(p=>p.NetworkMode==TunnelNetworkMode.INTERNET);
+            expectedTunnels=profiles.Count;
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or CryptographicException or
             JsonException or ArgumentException or InvalidDataException or System.Security.SecurityException) { }
@@ -135,9 +139,7 @@ internal static class Doctor
                 vendorHash=Convert.ToHexString(SHA256.HashData(stream));
                 vendorReason=vendorHash==TunnelHost.VendorSha256?DoctorReason.OBSERVED:DoctorReason.HASH_MISMATCH;
             }
-            using var identity=WindowsIdentity.GetCurrent();
-            int expected=TunnelProfiles.Load(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "WindowsAdminMCP"),identity.User).Count;
+            int expected=expectedTunnels??throw new InvalidOperationException("TUNNEL_PROFILES_NOT_OBSERVED");
             var processes=Process.GetProcessesByName("tunnel-client-runtime");
             try
             {
@@ -177,12 +179,17 @@ internal static class Doctor
             DoctorAction.VERIFY_PUBLISHED_CLIENT_SCHEMA);
         // Reuse the owner of Task Scheduler definition validation. Never execute
         // the installed script unless its complete protected package verifies.
-        var startup=package.Status==PackageCode.VERIFIED && canonical && pwsh
-            ?await ReadStartupAsync(root):null;
-        var startupReason=startup is null?DoctorReason.STARTUP_READBACK_FAILED:
-            startup.Ready?DoctorReason.OBSERVED:DoctorReason.STARTUP_NOT_READY;
+        StartupObservation? startup=null;
+        DoctorReason startupReason=DoctorReason.STARTUP_NOT_TESTED;
+        long? startupElapsed=null;
+        if(package.Status==PackageCode.VERIFIED && canonical && pwsh)
+        {
+            var startupClock=Stopwatch.StartNew();
+            (startup,startupReason)=await ReadStartupAsync(root);
+            startupElapsed=startupClock.ElapsedMilliseconds;
+        }
         Add(DoctorComponent.Startup,startupReason==DoctorReason.OBSERVED?DoctorState.OK:DoctorState.DEGRADED,
-            startupReason,startupReason==DoctorReason.OBSERVED?DoctorAction.NONE:DoctorAction.VERIFY_STARTUP);
+            startupReason,startupReason==DoctorReason.OBSERVED?DoctorAction.NONE:DoctorAction.VERIFY_STARTUP,startupElapsed);
         Add(DoctorComponent.Desktop,evidence.DesktopReceiptMatched?DoctorState.OK:DoctorState.NOT_TESTED,
             evidence.DesktopReceiptMatched?DoctorReason.EXTERNAL_RECEIPT_MATCHED:DoctorReason.DESKTOP_NOT_TESTED,
             evidence.DesktopReceiptMatched?DoctorAction.NONE:DoctorAction.VERIFY_INTERACTIVE_DESKTOP);
@@ -235,7 +242,7 @@ internal static class Doctor
         { return null; }
     }
 
-    private static async Task<StartupObservation?> ReadStartupAsync(string root)
+    private static async Task<(StartupObservation? Observation,DoctorReason Reason)> ReadStartupAsync(string root)
     {
         try
         {
@@ -245,11 +252,11 @@ internal static class Doctor
                 RedirectStandardError=true,WorkingDirectory=root
             };
             foreach(var arg in new[]{"-NoProfile","-NonInteractive","-File",
-                Path.Combine(root,"native","NativeStartup.ps1"),"-Action","Status"})info.ArgumentList.Add(arg);
+                Path.Combine(root,"native","NativeStartup.ps1"),"-Action","StartupStatus"})info.ArgumentList.Add(arg);
             info.Environment.Remove("CONTROL_PLANE_API_KEY");
             info.Environment.Remove("OPENAI_API_KEY");
             using var p=Process.Start(info);
-            if(p is null)return null;
+            if(p is null)return (null,DoctorReason.STARTUP_READBACK_PROCESS_FAILED);
             try
             {
                 var stdout=p.StandardOutput.ReadToEndAsync();
@@ -257,22 +264,26 @@ internal static class Doctor
                 await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
                 var raw=await stdout;
                 await stderr;
-                if(p.ExitCode!=0||raw.Length>65536)return null;
+                if(p.ExitCode!=0)return (null,DoctorReason.STARTUP_READBACK_PROCESS_FAILED);
+                if(raw.Length>65536)return (null,DoctorReason.STARTUP_READBACK_INVALID_RESPONSE);
                 using var json=JsonDocument.Parse(raw);
                 var r=json.RootElement;
-                return new(r.GetProperty("startup_ready").GetBoolean(),
+                var observed=new StartupObservation(r.GetProperty("startup_ready").GetBoolean(),
                     r.GetProperty("definition_valid").GetBoolean(),r.GetProperty("service_binding_valid").GetBoolean(),
                     r.GetProperty("service_start").ValueKind==JsonValueKind.String?r.GetProperty("service_start").GetString():null,
                     r.GetProperty("task").ValueKind==JsonValueKind.String?r.GetProperty("task").GetString():null,
                     r.GetProperty("logon_enabled").ValueKind==JsonValueKind.True,
                     r.GetProperty("recovery").ValueKind==JsonValueKind.Null?null:
                         r.GetProperty("recovery").Deserialize<RecoveryObservation>(PipeWire.Json));
+                return (observed,observed.Ready?DoctorReason.OBSERVED:DoctorReason.STARTUP_NOT_READY);
             }
             finally{if(!p.HasExited){p.Kill(true);p.WaitForExit(5000);}}
         }
-        catch(Exception e) when(e is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or
-            TimeoutException or JsonException or KeyNotFoundException or System.Security.SecurityException)
-        {return null;}
+        catch(TimeoutException) {return (null,DoctorReason.STARTUP_READBACK_TIMEOUT);}
+        catch(Exception e) when(e is JsonException or KeyNotFoundException or InvalidOperationException)
+        {return (null,DoctorReason.STARTUP_READBACK_INVALID_RESPONSE);}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or Win32Exception or System.Security.SecurityException)
+        {return (null,DoctorReason.STARTUP_READBACK_FAILED);}
     }
 }
 internal sealed record StartupObservation(bool Ready,bool DefinitionValid,bool ServiceBindingValid,string? ServiceStart,string? Task,bool LogonEnabled,RecoveryObservation? Recovery);
