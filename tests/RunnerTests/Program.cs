@@ -4305,6 +4305,10 @@ Check(launches==1 && pulseCount==2 &&
     delivered is {Status:ExecutionState.COMPLETED,Stage:null} &&
     workerObservation is {Signal:WorkerStopSignal.NONE,TransientFailures:1,LastFailure:StatusCode.IPC_TIMEOUT,Correlation:"injected-timeout"},
     "user.transient_ipc_does_not_cancel_or_replay");
+Check(workerObservation?.Timing is {HeartbeatCount:2,ClaimRoundTripMs:>=0,DispatchDelayMs:>=0,
+    RunnerPrologueMs:>=0,MaxHeartbeatSchedulingDelayMs:>=0,MaxHeartbeatIpcMs:>=0,
+    LastConfirmedAgeMs:>=0,RunnerObservedMs:>=0,UploadMs:0,CompletionMs:>=0},
+    "user.transient_failure_retains_phase_timings");
 
 finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
 delivered=null;
@@ -4398,6 +4402,7 @@ var expiredClaim=new UserWork("lease-expiry","job-expiry",1,"fixture",60,Environ
 var stopped=new TaskCompletionSource<ExecutionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 ExecutionResult? lateResult=null;
 int lateHeartbeat=0;
+WorkerObservation? lateObservation=null;
 Task<ExecutionResult> AuthorityRunner(string command,int timeout,string? cwd,CancellationToken cancel)
 {
     cancel.Register(()=>stopped.TrySetResult(new(ExecutionState.CANCELLED_UNKNOWN_EFFECT,"fixture-hash",1,Stage:"PROCESS_INTERRUPTED")));
@@ -4415,9 +4420,12 @@ async Task<AdminResponse> LateHeartbeat(WorkerRequest request,CancellationToken 
     return new(StatusCode.OK,"late-success",Worker:new(StatusCode.OK));
 }
 await UserWorker.ExecuteAsync(expiredClaim,Environment.TickCount64-10000,LateHeartbeat,AuthorityRunner,
-    CancellationToken.None,TimeSpan.FromMilliseconds(10)).WaitAsync(TimeSpan.FromSeconds(10));
+    CancellationToken.None,TimeSpan.FromMilliseconds(10),observe:value=>lateObservation=value).WaitAsync(TimeSpan.FromSeconds(10));
 Check(lateHeartbeat==1 && lateResult is {Status:ExecutionState.CANCELLED_UNKNOWN_EFFECT,Stage:"USER_WATCHDOG_EXPIRED"},
     "h1.late_heartbeat_cannot_revive_expired_authority");
+Check(lateObservation is {Signal:WorkerStopSignal.WATCHDOG_EXPIRED,Timing:{HeartbeatCount:1,
+    MaxHeartbeatIpcMs:>=2000,LastConfirmedAgeMs:>=12000}},
+    "user.expired_authority_reports_ipc_duration_and_confirmed_age");
 
 // An isolated, debugging-enabled Chrome profile on the Windows CI machine;
 // never attach to or manipulate a user's Chrome profile or desktop.
