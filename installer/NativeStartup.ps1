@@ -3,7 +3,7 @@
 # and existing interactive logon task recover normally while the verified
 # candidate still retains its unaccepted rollback journal.
 [CmdletBinding()]
-param([ValidateSet('Plan','Prepare','Accept','RemoveTrial','Status','Profiles','Start','Stop','Maintenance')][string]$Action='Plan',
+param([ValidateSet('Plan','Prepare','Accept','RemoveTrial','Status','StartupStatus','Profiles','Start','Stop','Maintenance')][string]$Action='Plan',
       [ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedNativeSha256,
       [switch]$RemoteAcceptanceConfirmed)
 $ErrorActionPreference='Stop'
@@ -78,7 +78,8 @@ function New-Definition([bool]$EnableLogon=$true) {
     $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     New-ScheduledTask -Action $a -Principal $p -Trigger $trigger -Settings $settings
 }
-function Get-State {
+# Both diagnostic views share the same SCM / Task Scheduler definition owner.
+function Get-StartupState {
     $svc=Get-CimInstance Win32_Service -Filter "Name='WindowsAdminMCP'"
     $task=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     $definitionValid=$false
@@ -88,6 +89,13 @@ function Get-State {
         $task.State.ToString() -ne 'Disabled')
     $recovery=$null
     if($svc){try{$recovery=& $native maintenance recovery | ConvertFrom-Json;if($LASTEXITCODE -ne 0){$recovery=$null}}catch{}}
+    [pscustomobject]@{service=$(if($svc){$svc.State});service_start=$(if($svc){$svc.StartMode});
+        task=$(if($task){$task.State.ToString()});logon_enabled=$logon;startup_owner='SCM + Task Scheduler';
+        definition_valid=$definitionValid;service_binding_valid=$serviceValid;recovery=$recovery;
+        startup_ready=[bool]($definitionValid -and $serviceValid -and $svc.StartMode -eq 'Auto' -and $logon -and $recovery -and $recovery.ready)}
+}
+function Get-State {
+    $startup=Get-StartupState
     $tunnels=@(Get-CimInstance Win32_Process -Filter "Name='tunnel-client-runtime.exe'"|Select-Object ProcessId,SessionId,ExecutablePath)
     $profileState=@();$profileError=$null
     try{
@@ -97,9 +105,7 @@ function Get-State {
             $profileState+=[pscustomobject]@{profile_id=$profile.profile_id;health_port=$profile.health_port;network_mode=$profile.network_mode;vendor_pid=$ownerPid;running=($null -ne $ownerPid)}
         }
     }catch{$profileError='TUNNEL_CONFIGURATION_INVALID'}
-    [pscustomobject]@{service=$(if($svc){$svc.State});service_start=$(if($svc){$svc.StartMode});
-        task=$(if($task){$task.State.ToString()});logon_enabled=$logon;tunnel_instances=$tunnels;tunnel_profiles=$profileState;tunnel_config_error=$profileError;startup_owner='SCM + Task Scheduler';definition_valid=$definitionValid;service_binding_valid=$serviceValid;
-        recovery=$recovery;startup_ready=[bool]($definitionValid -and $serviceValid -and $svc.StartMode -eq 'Auto' -and $logon -and $recovery -and $recovery.ready)}
+    $startup | Add-Member -NotePropertyMembers @{tunnel_instances=$tunnels;tunnel_profiles=$profileState;tunnel_config_error=$profileError} -PassThru
 }
 function Assert-Installed {
     if(-not $ExpectedNativeSha256){throw 'EXPECTED_NATIVE_DIGEST_REQUIRED'}
@@ -180,6 +186,7 @@ switch($Action){
         [pscustomobject]@{service=$svcName;service_start='Automatic';task=$name;trigger=$d.Triggers[0].CimClass.CimClassName;user=$d.Principal.UserId;logon=$d.Principal.LogonType.ToString();run_level=$d.Principal.RunLevel.ToString();execute=$d.Actions[0].Execute;arguments=$d.Actions[0].Arguments;multiple_instances=$d.Settings.MultipleInstances.ToString();restart_count=$d.Settings.RestartCount;trial_logon_enabled=[bool]$d.Triggers[0].Enabled;mutated=$false}|ConvertTo-Json -Compress
     }
     'Status'{Get-State|ConvertTo-Json -Depth 4 -Compress}
+    'StartupStatus'{Get-StartupState|ConvertTo-Json -Depth 4 -Compress}
     'Profiles'{Get-ExpectedTunnels|ConvertTo-Json -Compress}
     'Prepare'{
         $svc=Assert-Installed
