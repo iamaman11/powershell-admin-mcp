@@ -433,6 +433,38 @@ internal static class ChromeAcceptanceFixture
                 result.ProviderOutcome == WindowProviderOutcome.NOT_DISPATCHED &&
                 result.FailureStage == WindowFailureStage.CDP_TARGET;
 
+            // Read only ordinary DOM attributes through the already authorized
+            // broker. No Runtime.evaluate, focus permission, or second session.
+            async Task<Dictionary<string, string>> ReadInputEvidence()
+            {
+                async Task<JsonElement> Read(string method, object parameters)
+                {
+                    RefreshOwnedProfile();
+                    var reply = await Protocol(ProtocolRequest(ChromeProtocolAction.CALL,
+                        method: method, parameters: JsonSerializer.Serialize(parameters),
+                        tab: verifiedTab.TabId));
+                    if (reply.Status != ChromeProtocolCode.COMPLETED ||
+                        reply.SessionGeneration != generation || reply.Data is not { } data)
+                        throw new InvalidOperationException($"CI_INPUT_EVIDENCE_{method}_{reply.Status}_{reply.Detail}");
+                    return data;
+                }
+                var document = await Read("DOM.getDocument", new { depth = 0 });
+                var selected = await Read("DOM.querySelector", new
+                {
+                    nodeId = document.GetProperty("root").GetProperty("nodeId").GetInt32(),
+                    selector = "#input-evidence"
+                });
+                int nodeId = selected.GetProperty("nodeId").GetInt32();
+                if (nodeId <= 0) throw new InvalidOperationException("CI_INPUT_EVIDENCE_NODE_MISSING");
+                var attributes = (await Read("DOM.getAttributes", new { nodeId }))
+                    .GetProperty("attributes").EnumerateArray().Select(x => x.GetString()!).ToArray();
+                var result = new Dictionary<string, string>(StringComparer.Ordinal);
+                for (int i = 0; i + 1 < attributes.Length; i += 2)
+                    if (attributes[i].StartsWith("data-ci_cdp_cycle_", StringComparison.Ordinal))
+                        result.Add(attributes[i][5..].ToUpperInvariant(), attributes[i + 1]);
+                return result;
+            }
+
             int rejectedBeforeDispatch = 0;
             for (int iteration = 0; iteration < Cycles; iteration++)
             {
@@ -511,17 +543,46 @@ internal static class ChromeAcceptanceFixture
                     // under runner CPU pressure; wait longer, never resend.
                     TimeSpan.FromSeconds(5));
                 if (!observed)
+                {
+                    string pageEvidence = "NOT_APPLICABLE";
+                    if (setText)
+                    {
+                        try
+                        {
+                            var evidence = await ReadInputEvidence();
+                            pageEvidence = evidence.GetValueOrDefault(value, "INPUT_EVENT_NOT_OBSERVED");
+                        }
+                        catch (Exception e) when (e is InvalidOperationException or JsonException or
+                            KeyNotFoundException)
+                        { pageEvidence = $"READBACK_FAILED:{e.Message}"; }
+                    }
                     throw new InvalidOperationException($"CI_CDP_EFFECT cycle={iteration} " +
+                        $"dom_value_verified={action.ExpectedStateObserved} page_input_evidence={pageEvidence} " +
                         $"clicks={state.Clicks} expected_text={value} input_reports={state.InputReports.Count} " +
                         $"http_idle_timeouts={state.IdleTimeouts} http_transport_errors={state.TransportErrors}");
+                }
                 break;
                 }
             }
 
+            var pageInputEvidence = await ReadInputEvidence();
             if (state.Clicks != Cycles / 2 || state.Inputs < Cycles / 2 ||
                 Enumerable.Range(0, Cycles).Where(i => i % 2 == 0)
                     .Any(i => !state.InputReports.ContainsKey($"CI_CDP_CYCLE_{i:D3}")))
                 throw new InvalidOperationException("CI_CDP_FINAL_EFFECT_COUNT_MISMATCH");
+            foreach (int i in Enumerable.Range(0, Cycles).Where(i => i % 2 == 0))
+            {
+                string expected = $"CI_CDP_CYCLE_{i:D3}";
+                if (!pageInputEvidence.TryGetValue(expected, out string? entry))
+                    throw new InvalidOperationException($"CI_INPUT_EVENT_MISSING_{expected}");
+                using var observedInput = JsonDocument.Parse(entry);
+                var input = observedInput.RootElement;
+                if (input.GetProperty("count").GetInt32() != 1 ||
+                    !input.GetProperty("trusted").GetBoolean())
+                    throw new InvalidOperationException($"CI_INPUT_EVENT_INVALID_{expected}_{entry}");
+            }
+            Console.WriteLine($"PASS chrome_ci.exact_trusted_input_events_and_independent_http_receipts " +
+                $"page_events={pageInputEvidence.Count} server_events={state.InputReports.Count}");
             Console.WriteLine($"PASS chrome_ci.100_status_inspect_action_verify_cycles " +
                 $"clicks={state.Clicks} inputs={state.Inputs} owner={self.Id} generation={generation} " +
                 $"no_effect_profile_rejections={rejectedBeforeDispatch} " +
@@ -1547,6 +1608,7 @@ internal static class ChromeAcceptanceFixture
                 contentType = "text/html; charset=utf-8";
                 body = "<!doctype html><html><head><title>WMCP CI Chrome</title></head><body>" +
                     "<input aria-label='CI_CDP_VALUE' id='value'>" +
+                    "<div hidden id='input-evidence'></div>" +
                     "<input type='file' aria-label='CI_CDP_FILE_INPUT' id='file'>" +
                     "<button aria-label='CI_CDP_BUTTON' id='button'>CI_CDP_BUTTON</button>" +
                     "<button aria-label='CI_CDP_MODAL_OPEN' id='modal-open'>Open dialog</button>" +
@@ -1561,8 +1623,19 @@ internal static class ChromeAcceptanceFixture
                     "<div style='height:2600px' aria-hidden='true'></div>" +
                     "<button aria-label='CI_CDP_OFFSCREEN_BUTTON' id='offscreen'>Offscreen</button>" +
                     "<script>" +
-                    "document.getElementById('value').addEventListener('input',e=>" +
-                    "fetch('/REPLACE/report?text='+encodeURIComponent(e.target.value)));" +
+                    "document.getElementById('value').addEventListener('input',e=>{" +
+                    "const value=e.target.value;" +
+                    "if(!/^CI_CDP_CYCLE_[0-9]{3}$/.test(value)){" +
+                    "fetch('/REPLACE/report?text='+encodeURIComponent(value));return;}" +
+                    "const ledger=document.getElementById('input-evidence');" +
+                    "const key='data-'+value.toLowerCase();" +
+                    "const prior=JSON.parse(ledger.getAttribute(key)||'null');" +
+                    "const evidence={count:(prior?.count||0)+1,trusted:e.isTrusted," +
+                    "inputType:e.inputType||'',fetch:'STARTED'};" +
+                    "const record=()=>ledger.setAttribute(key,JSON.stringify(evidence));record();" +
+                    "fetch('/REPLACE/report?text='+encodeURIComponent(value))" +
+                    ".then(async r=>{evidence.fetch=(r.ok && await r.text()==='OK')?'ACK':'HTTP_ERROR';record()})" +
+                    ".catch(err=>{evidence.fetch='FAILED:'+err.name;record()});});" +
                     "document.getElementById('button').addEventListener('click',()=>" +
                     "fetch('/REPLACE/report?click=1'));" +
                     "document.getElementById('modal-open').addEventListener('click',()=>{" +
