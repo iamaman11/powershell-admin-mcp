@@ -3958,6 +3958,55 @@ try
         $"db_bytes={new FileInfo(dbPath).Length}");
 }
 finally{Directory.Delete(stressRoot,true);}
+// Detailed history capacity is independent of the global metadata/byte budget.
+// Seed recent terminal rows offline, then exercise the real admission owner.
+// Synthetic rows are used only for counting; the last admitted job is real.
+string detailRoot=Path.Combine(Path.GetTempPath(),"WindowsAdminMCP-detail-cap-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(detailRoot);
+try
+{
+    string detailDb=Path.Combine(detailRoot,"jobs.db");
+    using(var initial=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance))
+        initial.Initialize(detailDb);
+    var detailClock=Stopwatch.StartNew();
+    using(var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+detailDb+";Pooling=False"))
+    {
+        db.Open();
+        using var insert=db.CreateCommand();
+        insert.CommandText="""
+            WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<49999)
+            INSERT INTO jobs(job_id,op_key,payload_hash,command_hash,cwd,state,
+                created_utc,updated_utc,completed_steps,step_count)
+            SELECT printf('fixture-%08d',n),printf('fixture-key-%08d',n),
+                hex(zeroblob(32)),hex(zeroblob(32)),X'','COMPLETED',
+                $now,$now,1,1 FROM seq
+            """;
+        insert.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.ToString("O"));
+        Check(insert.ExecuteNonQuery()==49999,"storage.detailed_fixture_49999_rows");
+    }
+    using(var owner=new JobCoordinator(Microsoft.Extensions.Logging.Abstractions.NullLogger<JobCoordinator>.Instance))
+    {
+        owner.Initialize(detailDb);
+        Check(owner.Summary() is {Detailed:49999,TotalLimit:50000,Pruned:0},
+            "storage.detailed_limit_50000_declared_without_pruning");
+        var request=new AdminRequest(AdminOperation.Job,JobAction.submit,
+            Key:"detail-last",Command:"Write-Output detail-boundary");
+        var last=owner.Dispatch(request,"detail-cap");
+        Check(last.Status==StatusCode.OK && last.Job is not null &&
+            last.Store is {Detailed:50000,TotalLimit:50000,Pruned:0},
+            "storage.admits_beyond_old_limit_to_50000");
+        Check(owner.Dispatch(request,"detail-cap").Job?.JobId==last.Job?.JobId &&
+            last.Job is not null,"storage.detail_cap_existing_key_resolves");
+        Check(owner.Dispatch(request with {Key="detail-overflow"},"detail-cap") is
+            {Status:StatusCode.STORE_FULL,Store:{Detailed:50000,Pruned:0}},
+            "storage.detail_cap_refuses_new_key_without_pruning_recent_history");
+    }
+    detailClock.Stop();
+    Console.WriteLine($"BENCH storage.fifty_thousand_details_ms={detailClock.ElapsedMilliseconds} " +
+        $"db_bytes={new FileInfo(detailDb).Length}");
+}
+finally{Directory.Delete(detailRoot,true);}
+
 // R: approach the actual 100,000 metadata cap without 100,000 individual
 // maintenance commands. Seed offline, then reopen via the *single* real owner.
 string capRoot=Path.Combine(Path.GetTempPath(),"WindowsAdminMCP-metadata-cap-"+Guid.NewGuid().ToString("N"));
